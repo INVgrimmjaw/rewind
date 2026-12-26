@@ -56,11 +56,18 @@ try {
   check("a worker that stops waits for the job that it is handling", slowJobDone);
   await queue.publish(QUEUES.jobs, { job: "too late" });
   await sleep(500);
+  const [left, dead] = [await queue.waiting(QUEUES.jobs), await queue.waiting(QUEUES.dead)];
+  const names: string[] = [];
+  for (let i = 0; i < left; i++)
+    await withJob((message, channel) => {
+      names.push(`${message.content} failed ${message.properties.headers?.["x-delivery-count"] ?? 0}`);
+      channel.ack(message);
+    });
   check(
     "a stopped worker takes no more jobs, and lost none",
-    (await queue.waiting(QUEUES.jobs)) === 1 && (await queue.waiting(QUEUES.dead)) === 0,
+    left === 1 && dead === 0,
+    `${left} waiting (${names.join(", ")}), ${dead} dead`,
   );
-  await withJob((message, channel) => channel.ack(message));
 
   await queue.publish(QUEUES.jobs, { job: "rejected" });
   let rejections = 0;
