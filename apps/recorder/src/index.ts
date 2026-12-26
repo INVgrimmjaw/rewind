@@ -1,1 +1,1 @@
-export { record, type Recording, type RecordOptions } from "./record.js";
+export { record, type RecordOptions } from "./record.js";

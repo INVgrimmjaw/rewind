@@ -1,6 +1,35 @@
 import type { CapturedDelivery, JobOutcome, StartCommand, Violation } from "@rewind/contracts";
 import pg from "pg";
-import type { SavedReplay, Source } from "./runner.js";
+
+/** Where a recording is stored, and what it covers. */
+export interface Recording {
+  id: string;
+  service: string;
+  uri: string;
+  messageCount: number;
+  firstSeq: number;
+  lastSeq: number;
+  startedAt: string;
+  endedAt: string;
+}
+
+export type Phase = "confirm" | "shorten" | "slice" | "shrink" | "verify";
+
+/** Where a verdict came from. Only `replay` means that messages were replayed. */
+export type Source = "replay" | "repeat" | "cache" | "infrastructure";
+
+/** One job of a session. */
+export interface SavedReplay {
+  jobId: string;
+  phase: Phase;
+  round: number;
+  index: number;
+  hash: string;
+  messageCount: number;
+  /** RabbitMQ confirmed the job. */
+  published: boolean;
+  verdict?: { outcome: JobOutcome; source: Source };
+}
 
 export type Status =
   | "QUEUED"
@@ -46,7 +75,21 @@ export interface Attempt {
   end: "finished" | "cancelled" | null;
 }
 
+// The lock is held until all of it is done, since several processes may start at
+// once and "IF NOT EXISTS" alone does not prevent them from colliding.
 const schema = `
+  SELECT pg_advisory_xact_lock(hashtext('rewind-schema'));
+  CREATE TABLE IF NOT EXISTS recordings (
+    id            text PRIMARY KEY,
+    service       text NOT NULL,
+    uri           text NOT NULL,
+    message_count integer NOT NULL,
+    first_seq     bigint NOT NULL,
+    last_seq      bigint NOT NULL,
+    started_at    timestamptz NOT NULL,
+    ended_at      timestamptz NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+  );
   CREATE TABLE IF NOT EXISTS sessions (
     id               text PRIMARY KEY,
     recording_uri    text NOT NULL,
@@ -87,6 +130,17 @@ const schema = `
     ending     text
   );
   CREATE INDEX IF NOT EXISTS attempts_session ON attempts (session_id)`;
+
+interface RecordingRow {
+  id: string;
+  service: string;
+  uri: string;
+  message_count: number;
+  first_seq: string;
+  last_seq: string;
+  started_at: Date;
+  ended_at: Date;
+}
 
 interface SessionRow {
   id: string;
@@ -141,6 +195,34 @@ export class Store {
 
   close(): Promise<void> {
     return this.#pool.end();
+  }
+
+  /** Does nothing if the recording is already in the index. */
+  async addRecording(recording: Recording): Promise<void> {
+    const { id, service, uri, messageCount, firstSeq, lastSeq, startedAt, endedAt } = recording;
+    await this.#pool.query(
+      `INSERT INTO recordings
+         (id, service, uri, message_count, first_seq, last_seq, started_at, ended_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
+      [id, service, uri, messageCount, firstSeq, lastSeq, startedAt, endedAt],
+    );
+  }
+
+  /** Newest first. */
+  async recordings(): Promise<Recording[]> {
+    const { rows } = await this.#pool.query<RecordingRow>(
+      "SELECT * FROM recordings ORDER BY started_at DESC, id",
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      service: row.service,
+      uri: row.uri,
+      messageCount: row.message_count,
+      firstSeq: Number(row.first_seq), // PostgreSQL's bigint arrives as text.
+      lastSeq: Number(row.last_seq),
+      startedAt: row.started_at.toISOString(),
+      endedAt: row.ended_at.toISOString(),
+    }));
   }
 
   /** Does nothing if the session exists, so a command may arrive twice. */

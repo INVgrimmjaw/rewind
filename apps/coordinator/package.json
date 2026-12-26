@@ -23,6 +23,6 @@
     "@rewind/queue": "0.1.0",
     "@rewind/recordings": "0.1.0",
     "@rewind/replayer": "0.1.0",
-    "pg": "^8.23.1"
+    "@rewind/store": "0.1.0"
   }
 }

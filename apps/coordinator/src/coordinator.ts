@@ -8,9 +8,16 @@ import {
 } from "@rewind/contracts";
 import { QUEUES, type Decision, type Queue, type SharedState } from "@rewind/queue";
 import { readRecording, type RecordingStorage } from "@rewind/recordings";
-import { JobRunner, SessionError, type SavedReplay, type Source } from "./runner.js";
+import {
+  isFinal,
+  type SavedReplay,
+  type Session,
+  type Source,
+  type Status,
+  type Store,
+} from "@rewind/store";
+import { JobRunner, SessionError } from "./runner.js";
 import { shrink } from "./shrink.js";
-import { isFinal, type Session, type Status, type Store } from "./store.js";
 
 export interface CoordinatorOptions {
   store: Store;

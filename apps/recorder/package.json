@@ -19,9 +19,9 @@
   },
   "dependencies": {
     "@rewind/contracts": "0.1.0",
+    "@rewind/coordinator": "0.1.0",
     "@rewind/recordings": "0.1.0",
     "@rewind/sdk": "0.1.0",
-    "pg": "^8.23.1",
-    "@rewind/coordinator": "0.1.0"
+    "@rewind/store": "0.1.0"
   }
 }

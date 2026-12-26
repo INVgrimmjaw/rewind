@@ -23,6 +23,9 @@
     },
     {
       "path": "../../apps/coordinator/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/store/tsconfig.build.json"
     }
   ]
 }

@@ -26,6 +26,9 @@
     },
     {
       "path": "../../apps/replayer/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/store/tsconfig.build.json"
     }
   ]
 }

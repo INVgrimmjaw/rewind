@@ -1,5 +1,4 @@
-import type { SavedReplay } from "./runner.js";
-import type { Attempt, Session } from "./store.js";
+import type { Attempt, SavedReplay, Session } from "@rewind/store";
 
 /** What a session did, counted from what is saved. */
 export function countsOf(replays: readonly SavedReplay[], attempts: readonly Attempt[]) {

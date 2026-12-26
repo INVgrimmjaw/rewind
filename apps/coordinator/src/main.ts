@@ -2,8 +2,8 @@ import { writeFile } from "node:fs/promises";
 import { connectQueue, connectRedis } from "@rewind/queue";
 import { LocalStorage } from "@rewind/recordings";
 import { buildHash } from "@rewind/replayer";
+import { Store } from "@rewind/store";
 import { runCoordinator } from "./coordinator.js";
-import { Store } from "./store.js";
 
 // The coordinator's process. When anything it needs breaks, it exits and is
 // started again: the same path as after a crash.

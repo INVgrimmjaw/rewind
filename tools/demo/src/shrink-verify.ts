@@ -3,17 +3,10 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
-import {
-  countsOf,
-  Engine,
-  isFinal,
-  Store,
-  type Attempt,
-  type SavedReplay,
-  type Session,
-} from "@rewind/coordinator";
+import { countsOf, Engine } from "@rewind/coordinator";
 import { connectQueue, connectRedis, QUEUES } from "@rewind/queue";
 import { buildImage } from "@rewind/replayer";
+import { isFinal, Store, type Attempt, type SavedReplay, type Session } from "@rewind/store";
 import { findFreePorts } from "./stack.js";
 
 // The milestone 4 check. It shrinks a recording whose answer is known, then does

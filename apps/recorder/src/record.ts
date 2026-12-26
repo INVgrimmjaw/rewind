@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { CAPTURE_TOPIC, parseCapturedDelivery, type CapturedDelivery } from "@rewind/contracts";
 import { checkFollows, writeRecording, type RecordingStorage } from "@rewind/recordings";
 import { readTopic } from "@rewind/sdk/kafka";
-import pg from "pg";
+import { Store, type Recording } from "@rewind/store";
 
 export interface RecordOptions {
   service: string;
@@ -10,30 +10,6 @@ export interface RecordOptions {
   databaseUrl: string;
   storage: RecordingStorage;
 }
-
-export interface Recording {
-  id: string;
-  service: string;
-  uri: string;
-  messageCount: number;
-  firstSeq: number;
-  lastSeq: number;
-  startedAt: string;
-  endedAt: string;
-}
-
-const schema = `
-  CREATE TABLE IF NOT EXISTS recordings (
-    id            text PRIMARY KEY,
-    service       text NOT NULL,
-    uri           text NOT NULL,
-    message_count integer NOT NULL,
-    first_seq     bigint NOT NULL,
-    last_seq      bigint NOT NULL,
-    started_at    timestamptz NOT NULL,
-    ended_at      timestamptz NOT NULL,
-    created_at    timestamptz NOT NULL DEFAULT now()
-  )`;
 
 /** Stores everything captured for one service so far as a new recording. */
 export async function record({
@@ -48,27 +24,12 @@ export async function record({
   const recording = { id, service, uri, ...summary.result() };
 
   // The file comes first, so every row points to a complete recording.
-  const client = new pg.Client({ connectionString: databaseUrl });
-  await client.connect();
+  const store = await Store.connect(databaseUrl);
   try {
-    await client.query(schema);
-    await client.query(
-      `INSERT INTO recordings
-         (id, service, uri, message_count, first_seq, last_seq, started_at, ended_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        id,
-        service,
-        uri,
-        recording.messageCount,
-        recording.firstSeq,
-        recording.lastSeq,
-        recording.startedAt,
-        recording.endedAt,
-      ],
-    );
+    await store.createTables();
+    await store.addRecording(recording);
   } finally {
-    await client.end();
+    await store.close();
   }
   return recording;
 }

@@ -1,6 +1,7 @@
 import { setImmediate as nextTick } from "node:timers/promises";
 import type { Job, JobOutcome } from "@rewind/contracts";
-import { JobRunner, type RunnerPorts, type SavedReplay } from "../src/runner.js";
+import type { SavedReplay } from "@rewind/store";
+import { JobRunner, type RunnerPorts } from "../src/runner.js";
 import { shrink, type Item, type ShrinkResult } from "../src/shrink.js";
 
 export const options = {

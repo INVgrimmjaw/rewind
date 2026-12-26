@@ -7,9 +7,9 @@ import { parseArgs } from "node:util";
 import type { Command } from "@rewind/contracts";
 import { connectQueue, connectRedis, QUEUES } from "@rewind/queue";
 import { buildImage } from "@rewind/replayer";
+import { isFinal, Store, type Session, type Status } from "@rewind/store";
 import type { Progress } from "./coordinator.js";
 import { defaultEngine } from "./engine.js";
-import { isFinal, Store, type Session, type Status } from "./store.js";
 import { summarise } from "./summary.js";
 
 const usage = `Usage:

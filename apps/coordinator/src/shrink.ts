@@ -1,7 +1,6 @@
 import type { JobOutcome, Violation } from "@rewind/contracts";
 import { cancellableDdmin } from "@rewind/ddmin";
-
-export type Phase = "confirm" | "shorten" | "slice" | "shrink" | "verify";
+import type { Phase } from "@rewind/store";
 
 /** One replay that the search asks for. The same input asks for the same ones. */
 export interface Candidate {

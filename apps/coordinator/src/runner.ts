@@ -2,23 +2,8 @@ import { createHash } from "node:crypto";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { parseJobOutcome, type Job, type JobOutcome } from "@rewind/contracts";
 import { defaultTimeoutMs } from "@rewind/replayer";
-import type { Candidate, Outcome, Phase } from "./shrink.js";
-
-/** Where a verdict came from. Only `replay` means that messages were replayed. */
-export type Source = "replay" | "repeat" | "cache" | "infrastructure";
-
-/** One job, as saved in PostgreSQL. */
-export interface SavedReplay {
-  jobId: string;
-  phase: Phase;
-  round: number;
-  index: number;
-  hash: string;
-  messageCount: number;
-  /** RabbitMQ confirmed the job. */
-  published: boolean;
-  verdict?: { outcome: JobOutcome; source: Source };
-}
+import type { SavedReplay } from "@rewind/store";
+import type { Candidate, Outcome } from "./shrink.js";
 
 /** The runner's view of PostgreSQL, RabbitMQ and Redis. */
 export interface RunnerPorts {
