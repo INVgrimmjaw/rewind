@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { connectQueue, connectRedis, QUEUES } from "@rewind/queue";
+import { LocalStorage, ObjectStorage } from "@rewind/recordings";
 import { invariants } from "@rewind/replayer";
 import { Store } from "@rewind/store";
 import { createApp } from "./app.js";
@@ -17,11 +18,16 @@ try {
     connectRedis(env("REDIS_URL")),
   ]);
   await store.createTables();
+  // A bucket in a cluster, a directory with Docker Compose.
+  const bucket = process.env.RECORDINGS_BUCKET;
+  const recordings = bucket
+    ? new ObjectStorage(env("STORAGE_URL"), bucket)
+    : new LocalStorage(env("RECORDINGS_DIRECTORY"));
   const webDirectory = fileURLToPath(new URL("../../web/dist", import.meta.url));
   const app = createApp({
     store,
     state,
-    catalog: new Catalog(env("RECORDINGS_DIRECTORY"), store),
+    catalog: new Catalog(recordings, store),
     send: (command) => queue.publish(QUEUES.commands, command),
     invariants: Object.entries(invariants).map(([name, { description }]) => ({
       name,

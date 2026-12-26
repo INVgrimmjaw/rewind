@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { connectQueue, connectRedis } from "@rewind/queue";
-import { LocalStorage } from "@rewind/recordings";
+import { anyReader } from "@rewind/recordings";
 import { buildHash } from "@rewind/replayer";
 import { Store } from "@rewind/store";
 import { runCoordinator } from "./coordinator.js";
@@ -19,7 +19,7 @@ try {
     queue,
     state,
     build,
-    storage: new LocalStorage("."),
+    storage: anyReader(process.env.STORAGE_URL),
     // For the health check in deploy/compose/rewind.yaml.
     onReady: () => writeFile("/tmp/ready", ""),
   });

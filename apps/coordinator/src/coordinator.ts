@@ -7,7 +7,7 @@ import {
   type JobOutcome,
 } from "@rewind/contracts";
 import { QUEUES, type Decision, type Queue, type SharedState } from "@rewind/queue";
-import { readRecording, type RecordingStorage } from "@rewind/recordings";
+import { readRecording, type RecordingReader } from "@rewind/recordings";
 import {
   isFinal,
   type SavedReplay,
@@ -23,7 +23,7 @@ export interface CoordinatorOptions {
   store: Store;
   queue: Queue;
   state: SharedState;
-  storage: RecordingStorage;
+  storage: RecordingReader;
   /** The code in this image, which is also what its workers replay. */
   build: string;
   /** Called once commands are accepted. */
@@ -225,7 +225,7 @@ function validated<T>(parse: (body: unknown) => T, handle: (message: T) => Promi
 }
 
 async function load(
-  storage: RecordingStorage,
+  storage: RecordingReader,
   uri: string,
 ): Promise<{ deliveries: CapturedDelivery[]; hash: string }> {
   try {

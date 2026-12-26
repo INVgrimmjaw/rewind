@@ -1,35 +1,33 @@
-import { readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { CapturedDelivery } from "@rewind/contracts";
-import { LocalStorage, readRecording } from "@rewind/recordings";
+import { readRecording, type RecordingSource, type StoredFile } from "@rewind/recordings";
 import type { Recording, Store } from "@rewind/store";
 
 const EXTENSION = ".ndjson.gz";
 const KEEP_IN_MEMORY = 3;
 
 /**
- * The recordings that can be opened: every valid file in one directory. New
+ * The recordings that can be opened: every valid file in one place. New
  * files are added to the index when somebody asks for the list. A recording's
  * ID is its file name without the extension.
  */
 export class Catalog {
-  readonly #directory: string;
+  readonly #storage: RecordingSource;
   readonly #store: Pick<Store, "addRecording" | "recordings">;
-  readonly #storage = new LocalStorage(".");
   readonly #loaded = new Map<string, Promise<CapturedDelivery[]>>();
-  /** Files that are not recordings, by name, with the time they were changed. */
-  readonly #invalid = new Map<string, number>();
+  /** Files that are not recordings, by name, with their version. */
+  readonly #invalid = new Map<string, string>();
+  /** Where the listed recordings are, by ID. */
+  #uris = new Map<string, string>();
   #scan: Promise<Recording[]> | undefined;
 
-  constructor(directory: string, store: Pick<Store, "addRecording" | "recordings">) {
-    this.#directory = directory;
+  constructor(storage: RecordingSource, store: Pick<Store, "addRecording" | "recordings">) {
+    this.#storage = storage;
     this.#store = store;
   }
 
   /** Newest first. */
   list(): Promise<Recording[]> {
-    // Requests that arrive together share one look at the directory.
+    // Requests that arrive together share one look at the files.
     this.#scan ??= this.#index().finally(() => (this.#scan = undefined));
     return this.#scan;
   }
@@ -40,8 +38,7 @@ export class Catalog {
 
   /** The ID must come from `list`, so that it never names another file. */
   deliveries(id: string): Promise<CapturedDelivery[]> {
-    const loaded =
-      this.#loaded.get(id) ?? readRecording(this.#storage, this.uri(`${id}${EXTENSION}`));
+    const loaded = this.#loaded.get(id) ?? this.#read(id);
     this.#loaded.delete(id);
     this.#loaded.set(id, loaded); // Now the most recent one.
     loaded.catch(() => this.#loaded.delete(id));
@@ -52,37 +49,43 @@ export class Catalog {
     return loaded;
   }
 
-  uri(name: string): string {
-    return pathToFileURL(join(this.#directory, name)).href;
+  /** Where this API finds the recording. The index may name the recorder's path. */
+  uri(id: string): string {
+    const uri = this.#uris.get(id);
+    if (!uri) throw new Error(`The recording ${id} has not been listed`);
+    return uri;
+  }
+
+  async #read(id: string): Promise<CapturedDelivery[]> {
+    return readRecording(this.#storage, this.uri(id));
   }
 
   async #index(): Promise<Recording[]> {
-    const files = (await readdir(this.#directory)).filter((name) => name.endsWith(EXTENSION));
-    const present = new Set(files.map((name) => name.slice(0, -EXTENSION.length)));
+    const present = new Map(
+      (await this.#storage.list())
+        .filter(({ name }) => name.endsWith(EXTENSION))
+        .map((file) => [file.name.slice(0, -EXTENSION.length), file]),
+    );
+    this.#uris = new Map([...present].map(([id, { uri }]) => [id, uri]));
     const known = await this.#store.recordings();
-    const missing = [...present].filter((id) => !known.some((recording) => recording.id === id));
     let added = false;
-    for (const id of missing) added = (await this.#add(id)) || added;
+    for (const [id, file] of present)
+      if (!known.some((recording) => recording.id === id))
+        added = (await this.#add(id, file)) || added;
     const all = added ? await this.#store.recordings() : known;
     return all.filter(({ id }) => present.has(id));
   }
 
-  async #add(id: string): Promise<boolean> {
-    const name = `${id}${EXTENSION}`;
-    try {
-      const { mtimeMs } = await stat(join(this.#directory, name));
-      if (this.#invalid.get(name) === mtimeMs) return false;
-      this.#invalid.set(name, mtimeMs);
-    } catch {
-      return false; // Deleted a moment ago.
-    }
+  async #add(id: string, { name, uri, version }: StoredFile): Promise<boolean> {
+    if (this.#invalid.get(name) === version) return false;
+    this.#invalid.set(name, version);
     try {
       const deliveries = await this.deliveries(id);
       const [first, last] = [deliveries[0]!, deliveries.at(-1)!];
       await this.#store.addRecording({
         id,
         service: first.service,
-        uri: this.uri(name),
+        uri,
         messageCount: deliveries.length,
         firstSeq: first.seq,
         lastSeq: last.seq,

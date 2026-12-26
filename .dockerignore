@@ -4,6 +4,7 @@
 !package-lock.json
 !*/*/package.json
 !*/*/dist
+!fixtures/recordings
 **/*.d.ts
 **/*.map
 **/*.tsbuildinfo

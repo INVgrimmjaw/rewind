@@ -7,7 +7,7 @@ FROM node:24-alpine
 WORKDIR /app
 COPY --parents package.json package-lock.json */*/package.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY --parents */*/dist ./
+COPY --parents */*/dist fixtures ./
 # Replays use the bundled services, which apps/replayer/src/image.ts creates.
 ENV REWIND_BUNDLED=1
 USER node

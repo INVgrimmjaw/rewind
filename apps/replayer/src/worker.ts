@@ -8,7 +8,7 @@ import {
   type JobResult,
 } from "@rewind/contracts";
 import { QUEUES, type Decision, type Queue, type SharedState } from "@rewind/queue";
-import { readRecording, type RecordingStorage } from "@rewind/recordings";
+import { readRecording, type RecordingReader } from "@rewind/recordings";
 import { ReplayDatabase } from "./database.js";
 import { replayIn, selectSeqs } from "./replay.js";
 
@@ -17,7 +17,7 @@ export type ReplayJob = (job: Job, signal: AbortSignal) => Promise<JobOutcome>;
 export interface WorkerOptions {
   queue: Pick<Queue, "publish" | "consume" | "failed">;
   state: Pick<SharedState, "isCancelled">;
-  storage: RecordingStorage;
+  storage: RecordingReader;
   /** The worker claims one of these throwaway databases and keeps it. */
   databaseUrls: readonly string[];
   /** Identifies this worker in the results. */

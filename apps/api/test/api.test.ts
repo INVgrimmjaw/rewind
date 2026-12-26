@@ -67,7 +67,7 @@ async function start() {
   };
   const app = createApp({
     store,
-    catalog: new Catalog(directory, store),
+    catalog: new Catalog(new LocalStorage(directory), store),
     state: {
       watchProgress: async (_, onProgress) => {
         const watcher = () => onProgress({});

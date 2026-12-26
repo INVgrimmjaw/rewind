@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 import { connectQueue, connectRedis } from "@rewind/queue";
-import { LocalStorage } from "@rewind/recordings";
+import { anyReader } from "@rewind/recordings";
 import { buildHash } from "./build.js";
 import { runWorker, type WorkerOptions } from "./worker.js";
 
@@ -19,7 +19,7 @@ export async function startWorker(overrides: Pick<WorkerOptions, "replay"> = {})
       queue,
       state,
       build,
-      storage: new LocalStorage("."),
+      storage: anyReader(process.env.STORAGE_URL),
       databaseUrls: env("REPLAY_DATABASE_URLS").split(","),
       name: hostname(),
       ...overrides,

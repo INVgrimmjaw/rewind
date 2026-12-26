@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -7,15 +7,47 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createGunzip, createGzip } from "node:zlib";
 import { parseCapturedDelivery, type CapturedDelivery } from "@rewind/contracts";
+import { ObjectStorage } from "./object-storage.js";
 
-/** Where recording files live: local disk now, Cloud Storage later. */
-export interface RecordingStorage {
-  /** Stores a file and returns the URI that `read` accepts. */
-  write(name: string, content: Readable): Promise<string>;
+export { ObjectStorage } from "./object-storage.js";
+export { serveRecordings } from "./server.js";
+
+/** Opens a stored file by its URI. */
+export interface RecordingReader {
   read(uri: string): Readable;
 }
 
-export class LocalStorage implements RecordingStorage {
+export interface StoredFile {
+  name: string;
+  /** What `read` accepts. */
+  uri: string;
+  /** Differs after the file was replaced. */
+  version: string;
+}
+
+/** A place with files, such as a directory or a bucket. */
+export interface RecordingSource extends RecordingReader {
+  list(): Promise<StoredFile[]>;
+}
+
+/** Where new recordings go. */
+export interface RecordingStorage extends RecordingReader {
+  /** Stores a file and returns the URI that `read` accepts. */
+  write(name: string, content: Readable): Promise<string>;
+}
+
+/** Reads every kind of URI: file:// from disk, gs:// from the object storage at `storageUrl`. */
+export function anyReader(storageUrl: string | undefined): RecordingReader {
+  return {
+    read(uri) {
+      if (!uri.startsWith("gs://")) return new LocalStorage(".").read(uri);
+      if (!storageUrl) throw new Error(`Set the STORAGE_URL environment variable to read ${uri}`);
+      return new ObjectStorage(storageUrl, "").read(uri);
+    },
+  };
+}
+
+export class LocalStorage implements RecordingStorage, RecordingSource {
   readonly #directory: string;
 
   constructor(directory: string) {
@@ -40,6 +72,19 @@ export class LocalStorage implements RecordingStorage {
   read(uri: string): Readable {
     return createReadStream(fileURLToPath(uri));
   }
+
+  async list(): Promise<StoredFile[]> {
+    const names = await readdir(this.#directory);
+    const files = await Promise.all(
+      names.map(async (name) => {
+        const path = join(this.#directory, name);
+        const found = await stat(path).catch(() => undefined); // Deleted a moment ago.
+        if (!found?.isFile()) return [];
+        return [{ name, uri: pathToFileURL(path).href, version: String(found.mtimeMs) }];
+      }),
+    );
+    return files.flat();
+  }
 }
 
 /** Stores deliveries as gzipped JSON, one per line. */
@@ -59,7 +104,7 @@ export async function writeRecording(
 
 /** Reads and validates a whole recording: one service, in rising `seq` order. */
 export async function readRecording(
-  storage: RecordingStorage,
+  storage: RecordingReader,
   uri: string,
 ): Promise<CapturedDelivery[]> {
   const deliveries: CapturedDelivery[] = [];

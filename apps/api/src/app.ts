@@ -111,7 +111,7 @@ export function createApp(options: AppOptions): Express {
     const { recordingId, invariant, slice, cache } = newSession.parse(request.body);
     const recording = await findRecording(recordingId);
     const sessionId = `ses_${randomUUID()}`;
-    const recordingUri = catalog.uri(`${recording.id}.ndjson.gz`);
+    const recordingUri = catalog.uri(recording.id);
     const session = { sessionId, recordingUri, invariant, slice, cache };
     await options.send({ type: "start", ...session });
     // The coordinator does this too. Doing it here means that the session can be
