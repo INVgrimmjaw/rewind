@@ -13,7 +13,7 @@ import { findFreePorts, Stack } from "./stack.js";
 // other checks fail about one time in five, so this makes them happen often.
 
 const WORKERS = 4;
-const ROUNDS = 250;
+const ROUNDS = 2000;
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout;
 const failures: string[] = [];
 

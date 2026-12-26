@@ -5,6 +5,8 @@ name: rewind
 services:
   kafka:
     image: apache/kafka-native:4.1.2
+    # This image sometimes crashes in its first second, before Kafka runs.
+    restart: on-failure:3
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller

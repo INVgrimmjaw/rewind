@@ -42,6 +42,10 @@ export class Stack {
       const logs = await this.#compose("logs", "--no-color", "--tail", "60", "kafka", "postgres");
       throw new Error(`The containers did not start: ${error}\n${logs}`);
     }
+    const id = (await this.#compose("ps", "--quiet", "kafka")).trim();
+    const { stdout } = await run("docker", ["inspect", "--format", "{{.RestartCount}}", id]);
+    if (Number(stdout) > 0)
+      console.log(`Kafka crashed as it started, and Docker started it again (${stdout.trim()} times)`);
   }
 
   async remove(): Promise<void> {
