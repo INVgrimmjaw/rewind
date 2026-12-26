@@ -236,7 +236,7 @@ export async function memoryPeaks(
         ...spec.containers,
       ].map(({ name }) => [metadata.name, name] as const),
     );
-  return Promise.all(
+  const all = await Promise.all(
     names.map(async ([pod, name]) => {
       const text = await kubectl(
         ["exec", "-n", namespace, pod, "-c", name, "--", "cat",
@@ -247,6 +247,7 @@ export async function memoryPeaks(
       return { container: `${pod.replace(/-[a-z0-9]+-[a-z0-9]{5}$/, "")}/${name}`, peak, limit };
     }),
   );
+  return all.filter(({ peak }) => peak > 0); // KEDA's images have no "cat".
 }
 
 /** Waits until the function returns something, and returns that. */

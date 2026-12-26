@@ -130,10 +130,12 @@ async function largeThenZero(): Promise<void> {
 
 /** Every search starts without workers, and does not know earlier verdicts. */
 async function compare(): Promise<void> {
+  // In this order, so that a runner that gets slower does not favour one side.
   const runs = [
-    ...[1, 2, 2, 1].map((count) => ({ sample: small, everything: true, count })),
-    ...[1, 2].map((count) => ({ sample: large, everything: false, count })),
-  ];
+    { sample: small, everything: true },
+    { sample: large, everything: false },
+    { sample: { ...large, minutes: 20 }, everything: true },
+  ].flatMap((search) => [1, 2, 2, 1].map((count) => ({ ...search, count })));
   const baselines = new Map<Sample, Search>();
   for (const { sample, everything, count } of runs) {
     await setWorkers(count, 15);
