@@ -1,6 +1,6 @@
 # Milestone 6 plan: Kubernetes
 
-**Status:** waiting for approval. Nothing is built yet. Written on 2026-12-26.
+**Status:** approved on 2026-12-26 with all recommended answers and the changes below. Being built.
 
 **Done when** `npm run k8s:verify` shows all of this in GitHub Actions:
 
@@ -11,7 +11,19 @@
 5. A sandbox can reach RabbitMQ, but not the internet or the main PostgreSQL.
 6. A clean install works after `k8s:down`.
 
-## Please decide
+## Changes on approval
+
+These replace what the rest of the plan says where the two differ.
+
+1. **The repo stays public.** Runners have 4 CPUs and 16 GB.
+2. **Time limits** are 75 minutes for `kubernetes.yml` and 350 for `checks.yml`. If the full shrink check does not fit, it is split by scenario, with none removed.
+3. **`basic.nack` is tested first**, on the real RabbitMQ 4.4.2 image in GitHub Actions, before the SIGTERM code is written. If it counts towards the delivery limit, work stops there.
+4. **Worker Jobs** use `restartPolicy: Never` and `backoffLimit: 0`, so that only KEDA replaces a deleted worker. The check confirms that the number of workers never exceeds the limit. Finished Jobs are kept for 10 minutes.
+5. **Every log and uploaded file is public.** Only generated sample data is used.
+6. **A smoke test comes first:** the cluster, the chart and one search on the 86-message recording. The other checks are added once it passes.
+7. **2 workers are enough.** If they are not clearly faster than 1, the README box stays unticked.
+
+## The questions
 
 Approving the plan accepts the recommended answers.
 
