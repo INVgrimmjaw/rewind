@@ -1,0 +1,23 @@
+{
+  "name": "@rewind/inventory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Demo shop: the inventory service.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rewind/sdk": "0.1.0"
+  }
+}

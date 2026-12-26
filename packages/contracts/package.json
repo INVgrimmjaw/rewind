@@ -1,0 +1,23 @@
+{
+  "name": "@rewind/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zod schemas and types for the shop events.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

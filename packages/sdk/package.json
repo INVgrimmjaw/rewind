@@ -1,0 +1,25 @@
+{
+  "name": "@rewind/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs a service's message handlers against Kafka and PostgreSQL. Live mode only.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@platformatic/kafka": "2.24.0",
+    "@rewind/contracts": "0.1.0",
+    "pg": "^8.23.1"
+  }
+}

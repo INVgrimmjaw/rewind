@@ -3,14 +3,21 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "services/*",
+    "tools/*"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "build": "tsc -b tsconfig.build.json",
+    "test": "npm run build && vitest run",
+    "typecheck": "npm run build && npm run typecheck --workspaces --if-present",
+    "demo": "npm run build && node tools/demo/dist/demo.js",
+    "demo:verify": "npm run build && node tools/demo/dist/verify.js",
+    "demo:down": "docker compose -f deploy/compose/compose.yaml down -v"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "fast-check": "^5.0.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

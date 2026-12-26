@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/ddmin/tsconfig.build.json" },
+    { "path": "services/orders/tsconfig.build.json" },
+    { "path": "services/payments/tsconfig.build.json" },
+    { "path": "services/inventory/tsconfig.build.json" },
+    { "path": "tools/demo/tsconfig.build.json" }
+  ]
+}

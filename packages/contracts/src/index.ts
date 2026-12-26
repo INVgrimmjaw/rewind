@@ -1,0 +1,77 @@
+import { z } from "zod";
+
+const id = z.string().min(1);
+const quantity = z.int().positive();
+/** Money in the smallest currency unit. */
+const amount = z.int().positive();
+const timestamp = z.iso.datetime();
+/** Stock after the change. Negative values are allowed: they are the bug. */
+const levels = { onHand: z.int(), reserved: z.int() };
+
+const orderLine = { orderId: id, sku: id, qty: quantity, amount };
+
+const payloads = {
+  "order.requested": z.strictObject(orderLine),
+  "order.placed": z.strictObject(orderLine),
+  "inventory.restocked": z.strictObject({ sku: id, qty: quantity }),
+  "stock.added": z.strictObject({ sku: id, qty: quantity, ...levels }),
+  "stock.reserved": z.strictObject({ ...orderLine, ...levels }),
+  "stock.rejected": z.strictObject({ orderId: id, sku: id, qty: quantity, ...levels }),
+  "stock.committed": z.strictObject({ orderId: id, sku: id, qty: quantity, ...levels }),
+  "payment.completed": z.strictObject({ orderId: id, sku: id, amount }),
+};
+
+export type EventType = keyof typeof payloads;
+export type Payload<T extends EventType> = z.infer<(typeof payloads)[T]>;
+
+export type Topic = "shop.orders" | "shop.payments" | "shop.inventory";
+
+const topics: Record<EventType, Topic> = {
+  "order.requested": "shop.orders",
+  "order.placed": "shop.orders",
+  "inventory.restocked": "shop.inventory",
+  "stock.added": "shop.inventory",
+  "stock.reserved": "shop.inventory",
+  "stock.rejected": "shop.inventory",
+  "stock.committed": "shop.inventory",
+  "payment.completed": "shop.payments",
+};
+
+export const TOPICS: readonly Topic[] = [...new Set(Object.values(topics))];
+export const topicOf = (type: EventType): Topic => topics[type];
+
+/** One event as it travels through Kafka. */
+export type Message<T extends EventType = EventType> = {
+  [K in T]: {
+    messageId: string;
+    type: K;
+    occurredAt: string;
+    /** The `messageId` of the message that led to this one, if any. */
+    causationId: string | null;
+    payload: Payload<K>;
+  };
+}[T];
+
+const envelope = z.strictObject({
+  messageId: id,
+  type: z.enum(Object.keys(payloads) as [EventType, ...EventType[]]),
+  occurredAt: timestamp,
+  causationId: id.nullable(),
+  payload: z.unknown(),
+});
+
+/** Validates an unknown value. Throws a `ZodError` if it is not a valid message. */
+export function parseMessage(value: unknown): Message {
+  const message = envelope.parse(value);
+  return {
+    ...message,
+    payload: payloads[message.type].parse(message.payload),
+  } as Message;
+}
+
+/** The Kafka record key: `sku` for stock events, `orderId` for the rest. */
+export function keyOf(message: Message): string {
+  return topicOf(message.type) === "shop.inventory" || !("orderId" in message.payload)
+    ? message.payload.sku
+    : message.payload.orderId;
+}

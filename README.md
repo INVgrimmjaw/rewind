@@ -6,7 +6,7 @@ Rewind records the events flowing between services. When something breaks, it re
 
 > 5,000 recorded messages in, 4 messages out: "these, in this order, make stock go negative."
 
-**Status:** milestone 1 is built (`packages/ddmin`); everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
+**Status:** milestones 1 and 2 are built: the `ddmin` algorithm and the demo shop. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
 
 ## Contents
 
@@ -15,6 +15,7 @@ Rewind records the events flowing between services. When something breaks, it re
 - [Architecture](#architecture)
 - [Why each technology is here](#why-each-technology-is-here)
 - [The demo shop and its planted bug](#the-demo-shop-and-its-planted-bug)
+- [Running the demo shop](#running-the-demo-shop)
 - [The shrinking algorithm](#the-shrinking-algorithm)
 - [Making replays deterministic](#making-replays-deterministic)
 - [Contracts](#contracts)
@@ -91,15 +92,33 @@ flowchart LR
 
 ## The demo shop and its planted bug
 
-`inventory` keeps two numbers for each SKU: `onHand` and `reserved`.
+### Event flow
+
+Kafka orders messages only within a partition, never across topics. If `orders` and `payments` both reacted to the same order, `inventory` could see the payment before the order. So each step waits for an event that proves the previous step was saved:
+
+| Step | Service | Waits for | Then publishes |
+|---|---|---|---|
+| 1 | traffic generator | nothing | `inventory.restocked` |
+| 2 | `inventory` | `inventory.restocked` | `stock.added` |
+| 3 | traffic generator | `stock.added` for **every** restock | `order.requested` |
+| 4 | `orders` | `order.requested` | `order.placed` |
+| 5 | `inventory` | `order.placed` | `stock.reserved` or `stock.rejected` |
+| 6 | `payments` | `stock.reserved` | `payment.completed` |
+| 7 | `inventory` | `payment.completed` | `stock.committed` |
+
+A service publishes only after its database transaction has committed. Payment is therefore never charged before the stock is reserved, and orders never race the restocks.
+
+### Inventory
+
+`inventory` keeps two numbers for each SKU: `onHand` and `reserved`. Available stock is `onHand - reserved`.
 
 | Message | What the handler does |
 |---|---|
 | `inventory.restocked` | Creates the SKU if needed and increases `onHand` |
-| `order.placed` | Reserves stock, or rejects the order if not enough is available |
-| `payment.completed` | Ignores orders with no reservation; otherwise decreases `onHand` |
+| `order.placed` | Reserves stock and publishes `stock.reserved`, or publishes `stock.rejected` if not enough is available |
+| `payment.completed` | Ignores orders with no reservation; otherwise decreases `onHand` and `reserved` |
 
-**The bug:** `payment.completed` does not check whether that order was already committed. Kafka consumers commonly run with at-least-once delivery, so a redelivered payment reduces stock twice.
+**The bug:** `payment.completed` does not check whether that order was already committed. Kafka consumers commonly run with at-least-once delivery, so a redelivered payment reduces stock twice. The demo makes this happen on demand: `payments` publishes `payment.completed` twice, with the same `messageId`, for one order chosen by the seed.
 
 **Invariant:** `onHand >= 0` for every SKU.
 
@@ -109,10 +128,29 @@ flowchart LR
 |---|---|---|
 | 1 | `inventory.restocked` sku=A qty=1 | onHand 1 |
 | 2 | `order.placed` order=42 sku=A qty=1 | onHand 1, reserved 1 |
-| 3 | `payment.completed` order=42 | onHand 0 |
+| 3 | `payment.completed` order=42 | onHand 0, reserved 0 |
 | 4 | `payment.completed` order=42 (redelivery) | onHand **-1** |
 
+These are the messages `inventory` receives. `stock.reserved` is not among them because `inventory` sends it.
+
 Removing any one of the four makes the failure disappear, so this is the known correct answer for the end-to-end test. The traffic generator hides these messages among thousands of unrelated ones.
+
+## Running the demo shop
+
+You need Node.js 24 or later and Docker. Run `npm install` once, then:
+
+| Command | What it does |
+|---|---|
+| `npm run demo` | Deletes the demo's containers and data, starts empty ones, runs seed 42 and shows the stock of the expected SKU going negative |
+| `npm run demo -- --no-duplicate` | The same run without the duplicate payment. No stock goes negative |
+| `npm run demo -- --seed 7 --orders 500` | A different or larger run |
+| `npm run demo:verify` | 10 runs with the duplicate and 10 without, each from empty containers. Takes about 6 minutes |
+| `npm run demo:down` | Removes the containers that `npm run demo` leaves running |
+| `npm test` | Unit and property-based tests. Needs no Docker |
+
+A run passes only if the final stock of every SKU matches what the seed predicts, and no stock event ever showed an unexpected negative number. Kafka uses port 19092 and PostgreSQL port 15432; set `KAFKA_PORT` or `POSTGRES_PORT` to change them.
+
+The services run as local Node processes for the length of the run. Each handles one message at a time: commit the database transaction, publish, then commit the Kafka offset. After a crash the last message is delivered again, so handlers are safe to run twice. The one exception is the planted bug, which means a crash can also trigger it.
 
 ## The shrinking algorithm
 
@@ -191,15 +229,16 @@ import { createService } from "@rewind/sdk";
 const service = createService({ name: "inventory" });
 
 service.on("payment.completed", async (message, ctx) => {
-  await commitStock(ctx.db, message.payload.orderId, ctx.now());
-  await ctx.publish("stock.committed", {
-    id: ctx.id(),
-    orderId: message.payload.orderId,
-  });
+  const { orderId } = message.payload;
+  const stock = await commitStock(ctx.db, orderId, ctx.now());
+  // `id` becomes the messageId. The rest is validated as the payload.
+  await ctx.publish("stock.committed", { id: ctx.id(), orderId, ...stock });
 });
 
 await service.start();
 ```
+
+`ctx.db` runs inside the message's transaction, and published events are sent only after it commits. Capture and replay are not built yet.
 
 ## Contracts
 
@@ -209,10 +248,12 @@ Define these once in `packages/contracts` as Zod schemas and validate at every b
 
 | Topic | Key | Purpose |
 |---|---|---|
-| `shop.orders` | `orderId` | Order events |
-| `shop.payments` | `orderId` | Payment events |
-| `shop.inventory` | `sku` | Stock events |
+| `shop.orders` | `orderId` | `order.requested`, `order.placed` |
+| `shop.payments` | `orderId` | `payment.completed` |
+| `shop.inventory` | `sku` | `inventory.restocked`, `stock.added`, `stock.reserved`, `stock.rejected`, `stock.committed` |
 | `rewind.capture` | `service` | One record per delivery received by a service |
+
+The shop topics have one partition each, so `inventory` always sees orders in the same sequence and accepts or rejects the same ones on every run.
 
 All records from one service share a key, so they land in one partition and stay ordered. That order must match the order in which handlers ran, so version 1 runs **one instance of each recorded service, handling one message at a time**.
 
@@ -333,8 +374,9 @@ rewind/
 ├── packages/
 │   ├── contracts/           Zod schemas and shared types
 │   ├── ddmin/               Pure algorithm, no I/O
-│   └── sdk/                 Capture and replay SDK
+│   └── sdk/                 Service SDK: live mode now, capture and replay later
 ├── tools/
+│   ├── demo/                Runs the demo shop and checks its stock
 │   └── traffic-generator/   Seeded, repeatable traffic
 ├── deploy/
 │   ├── compose/             Local infrastructure
@@ -343,7 +385,7 @@ rewind/
 └── package.json             npm workspaces
 ```
 
-**Stack:** Node.js, TypeScript, Express, React with Vite, PostgreSQL, npm workspaces. Suggested clients are `@confluentinc/kafka-javascript`, `amqplib` and `ioredis`.
+**Stack:** Node.js, TypeScript, Express, React with Vite, PostgreSQL, npm workspaces. The Kafka client is `@platformatic/kafka`, used only inside `packages/sdk`. It replaced `@confluentinc/kafka-javascript`, whose native module is blocked by application control policies on some Windows machines. Suggested clients for the rest are `amqplib` and `ioredis`.
 
 Object storage sits behind a small interface: local disk in development, Cloud Storage in production.
 
@@ -358,8 +400,8 @@ Build in this order. Each one ends with something that works.
 **Done when:** it reduces a synthetic list of 1,000 items to a known set of 4.
 
 ### 2. Demo shop
-- [ ] Docker Compose with Kafka (KRaft mode, one broker) and PostgreSQL
-- [ ] The three services, the first version of the SDK and the traffic generator
+- [x] Docker Compose with Kafka (KRaft mode, one broker) and PostgreSQL
+- [x] The three services, the first version of the SDK and the traffic generator
 
 **Done when:** a fixed seed makes stock go negative every time.
 

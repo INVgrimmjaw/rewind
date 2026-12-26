@@ -1,0 +1,86 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+
+export const SERVICES = ["orders", "payments", "inventory"] as const;
+
+export interface StackOptions {
+  /** Compose project name. Each project has its own containers and data. */
+  project: string;
+  kafkaPort: number;
+  postgresPort: number;
+}
+
+/** The containers of one run, and the service processes that use them. */
+export class Stack {
+  readonly brokers: string[];
+  readonly #options: StackOptions;
+  readonly #children: ChildProcess[] = [];
+
+  constructor(options: StackOptions) {
+    this.#options = options;
+    this.brokers = [`localhost:${options.kafkaPort}`];
+  }
+
+  databaseUrl(role: string): string {
+    return `postgres://${role}:rewind-local@localhost:${this.#options.postgresPort}/shop`;
+  }
+
+  /** Deletes this project's containers and data, then starts empty ones. */
+  async reset(): Promise<void> {
+    await this.remove();
+    await this.#compose("up", "--detach", "--wait");
+  }
+
+  async remove(): Promise<void> {
+    await this.#compose("down", "--volumes", "--remove-orphans", "--timeout", "1");
+  }
+
+  /** Starts one process per service. The promise rejects if any of them exits. */
+  startServices(extraEnv: Record<string, string>): Promise<never> {
+    return new Promise((_, reject) => {
+      for (const name of SERVICES) {
+        const child = spawn(process.execPath, [`services/${name}/dist/index.js`], {
+          cwd: root,
+          env: {
+            ...process.env,
+            ...extraEnv,
+            KAFKA_BROKERS: this.brokers.join(","),
+            DATABASE_URL: this.databaseUrl(name),
+          },
+          stdio: ["ignore", "ignore", "pipe"],
+        });
+        let stderr = "";
+        child.stderr.on("data", (chunk) => (stderr += chunk));
+        child.on("error", reject);
+        child.on("close", (code) =>
+          reject(new Error(`${name} stopped with code ${code}\n${stderr}`)),
+        );
+        this.#children.push(child);
+      }
+    });
+  }
+
+  stopServices(): void {
+    for (const child of this.#children.splice(0)) child.kill();
+  }
+
+  async #compose(...args: string[]): Promise<void> {
+    const { project, kafkaPort, postgresPort } = this.#options;
+    await run(
+      "docker",
+      ["compose", "-p", project, "-f", "deploy/compose/compose.yaml", ...args],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          KAFKA_PORT: String(kafkaPort),
+          POSTGRES_PORT: String(postgresPort),
+        },
+      },
+    );
+  }
+}
