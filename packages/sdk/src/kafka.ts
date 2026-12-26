@@ -17,6 +17,13 @@ import {
 
 // The only file that knows which Kafka client is used.
 
+/**
+ * How often, once a second, to repeat a request after an error that Kafka calls
+ * temporary. A broker that restarts, or loses its leadership for a moment, needs
+ * about 10 seconds. With the default of 3 a service would stop because of it.
+ */
+const retries = 30;
+
 export interface Delivery {
   source: { topic: string; partition: number; offset: number };
   /** Parsed JSON, not yet validated. */
@@ -31,6 +38,7 @@ export function connectProducer(clientId: string, brokers: string[]) {
     serializers: stringSerializers,
     // Stops the client's own retries from creating duplicate records.
     idempotent: true,
+    retries,
     acks: -1,
     autocreateTopics: false,
   });
@@ -66,6 +74,7 @@ export async function connectConsumer(
     groupId,
     clientId: groupId,
     bootstrapBrokers: brokers,
+    retries,
     deserializers: stringDeserializers,
   });
   const stream = await consumer.consume({
@@ -127,7 +136,7 @@ export async function* readTopic(brokers: string[], topic: string): AsyncGenerat
 }
 
 export function connectAdmin(brokers: string[]) {
-  const admin = new Admin({ clientId: "rewind-admin", bootstrapBrokers: brokers });
+  const admin = new Admin({ clientId: "rewind-admin", bootstrapBrokers: brokers, retries });
   return {
     /** One partition each, so every topic has a single, repeatable order. */
     async createTopics(topics: readonly string[]): Promise<void> {
