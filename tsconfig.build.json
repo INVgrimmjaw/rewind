@@ -6,6 +6,7 @@
     { "path": "services/payments/tsconfig.build.json" },
     { "path": "services/inventory/tsconfig.build.json" },
     { "path": "tools/demo/tsconfig.build.json" },
+    { "path": "tools/k8s/tsconfig.build.json" },
     { "path": "apps/api/tsconfig.build.json" }
   ]
 }

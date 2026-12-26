@@ -1,0 +1,21 @@
+{
+  "name": "@rewind/k8s",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs Rewind on a local Kubernetes cluster, and checks it there.",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rewind/replayer": "0.1.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "yaml": "^2.8.1"
+  }
+}
