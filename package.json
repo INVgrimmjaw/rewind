@@ -9,7 +9,8 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc -b tsconfig.build.json",
+    "build": "tsc -b tsconfig.build.json && npm run build -w apps/web",
+    "web:verify": "npm run build && node tools/demo/dist/web-verify.js",
     "test": "npm run build && vitest run",
     "typecheck": "npm run build && npm run typecheck --workspaces --if-present",
     "demo": "npm run build && node tools/demo/dist/demo.js",

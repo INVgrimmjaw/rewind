@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { copyFile, mkdir, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -12,6 +12,8 @@ export interface EngineOptions {
   rabbitmqPort: number;
   redisPort: number;
   postgresPort: number;
+  /** Where the web app is opened. */
+  webPort: number;
   /** Mounted read-only at /recordings. */
   recordingsDirectory: string;
 }
@@ -23,6 +25,7 @@ export function defaultEngine(): Engine {
     rabbitmqPort: Number(process.env.REWIND_RABBITMQ_PORT ?? 15674),
     redisPort: Number(process.env.REWIND_REDIS_PORT ?? 16379),
     postgresPort: Number(process.env.REWIND_POSTGRES_PORT ?? 15433),
+    webPort: Number(process.env.REWIND_PORT ?? 8080),
     recordingsDirectory: `${root}.rewind/recordings`,
   });
 }
@@ -36,11 +39,12 @@ export class Engine {
   }
 
   get urls() {
-    const { rabbitmqPort, redisPort, postgresPort } = this.options;
+    const { rabbitmqPort, redisPort, postgresPort, webPort } = this.options;
     return {
       rabbitmq: `amqp://rewind:rewind-local@localhost:${rabbitmqPort}`,
       redis: `redis://localhost:${redisPort}`,
       postgres: `postgres://rewind:rewind-local@localhost:${postgresPort}/rewind`,
+      web: `http://localhost:${webPort}`,
     };
   }
 
@@ -65,7 +69,8 @@ export class Engine {
   }
 
   async compose(args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
-    const { project, rabbitmqPort, redisPort, postgresPort, recordingsDirectory } = this.options;
+    const { project, rabbitmqPort, redisPort, postgresPort, webPort, recordingsDirectory } =
+      this.options;
     const { stdout } = await run(
       "docker",
       ["compose", "-p", project, "-f", "deploy/compose/rewind.yaml", ...args],
@@ -77,12 +82,25 @@ export class Engine {
           REWIND_RABBITMQ_PORT: String(rabbitmqPort),
           REWIND_REDIS_PORT: String(redisPort),
           REWIND_POSTGRES_PORT: String(postgresPort),
+          REWIND_PORT: String(webPort),
           REWIND_RECORDINGS_DIR: recordingsDirectory,
           ...env,
         },
       },
     );
     return stdout;
+  }
+
+  /** Puts the example recordings where the web app lists them. */
+  async addSamples(): Promise<void> {
+    await this.#ensureDirectory();
+    const fixtures = `${root}fixtures/recordings/`;
+    const names = (await readdir(fixtures)).filter((name) => name.endsWith(".ndjson.gz"));
+    await Promise.all(
+      names.map((name) =>
+        copyFile(fixtures + name, `${this.options.recordingsDirectory}/sample-${name}`),
+      ),
+    );
   }
 
   /** Docker would create a missing one as root. */

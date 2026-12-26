@@ -60,12 +60,13 @@ let baseline: Finished | undefined;
 
 // RabbitMQ is slow to start, so all scenarios share one set of containers. They
 // run one after another: side by side they only slow each other down.
-const [rabbitmqPort, redisPort, postgresPort] = await findFreePorts(3);
+const [rabbitmqPort, redisPort, postgresPort, webPort] = await findFreePorts(4);
 const engine = new Engine({
   project: "rewind-verify",
   rabbitmqPort: rabbitmqPort!,
   redisPort: redisPort!,
   postgresPort: postgresPort!,
+  webPort: webPort!,
   recordingsDirectory: fileURLToPath(new URL("../../../fixtures/recordings", import.meta.url)),
 });
 try {

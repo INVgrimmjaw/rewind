@@ -71,8 +71,10 @@ async function up(workers: string): Promise<void> {
   if (!Number.isInteger(count) || count < 1 || count > MAX_WORKERS)
     throw new Error(`--workers must be a whole number from 1 to ${MAX_WORKERS}`);
   await buildImage();
+  await engine.addSamples();
   await engine.up(count);
   console.log(`Rewind is running with ${count} ${count === 1 ? "worker" : "workers"}`);
+  console.log(`Open ${engine.urls.web}`);
 }
 
 /** Containers see one directory, so a recording from elsewhere is copied there. */

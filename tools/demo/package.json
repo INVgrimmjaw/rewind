@@ -28,5 +28,8 @@
     "@rewind/store": "0.1.0",
     "@rewind/traffic-generator": "0.1.0",
     "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
   }
 }

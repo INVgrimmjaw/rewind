@@ -1,4 +1,5 @@
-# Rewind itself, for development: the coordinator, its workers and what they need.
+# Rewind itself, for development: the web app, the coordinator, its workers and
+# what they need.
 # Start it with "npm run rewind:up". The demo shop it records is in compose.yaml.
 # Not for production: single nodes, no TLS, fixed passwords. Ports are published
 # on this machine only.
@@ -89,6 +90,28 @@ services:
       - ${REWIND_RECORDINGS_DIR:-../../.rewind/recordings}:/recordings:ro
     healthcheck:
       # Written by the coordinator once its tables exist and it takes commands.
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+      start_interval: 500ms
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  # The REST API and the web app.
+  api:
+    <<: *app
+    command: ["apps/api/dist/main.js"]
+    environment:
+      <<: *connections
+      RECORDINGS_DIRECTORY: /recordings
+    ports:
+      - "127.0.0.1:${REWIND_PORT:-8080}:8080"
+    volumes: *recordings
+    healthcheck:
+      # Written once it answers requests.
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 10s
       timeout: 3s
