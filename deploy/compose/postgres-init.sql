@@ -8,7 +8,7 @@ CREATE SCHEMA orders    AUTHORIZATION orders;
 CREATE SCHEMA payments  AUTHORIZATION payments;
 CREATE SCHEMA inventory AUTHORIZATION inventory;
 
--- Rewind's own metadata.
+-- For checks that need a recording index without starting Rewind's own database.
 CREATE ROLE rewind LOGIN PASSWORD 'rewind-local';
 CREATE SCHEMA rewind AUTHORIZATION rewind;
 

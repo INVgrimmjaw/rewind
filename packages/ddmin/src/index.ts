@@ -5,7 +5,21 @@
  */
 export type Verdict = "FAIL" | "PASS" | "UNRESOLVED";
 
+/** Where a candidate stands in the search. The same input gives the same positions. */
+export interface Position {
+  /** Counts from 1. Chunks and complements are separate rounds. */
+  round: number;
+  /** Counts from 0 within the round. */
+  index: number;
+  /** Aborts when the candidate can no longer change the result. */
+  signal: AbortSignal;
+}
+
 export type TestFn<T> = (candidate: readonly T[]) => Promise<Verdict>;
+export type CancellableTestFn<T> = (
+  candidate: readonly T[],
+  position: Position,
+) => Promise<Verdict>;
 
 /**
  * Reduces `items` to a 1-minimal failing subsequence: removing any single
@@ -19,16 +33,25 @@ export type TestFn<T> = (candidate: readonly T[]) => Promise<Verdict>;
  * own concurrency if it needs to. If a verdict that the search depends on
  * rejects, `ddmin` rejects with the same error.
  */
-export async function ddmin<T>(
+export function ddmin<T>(items: readonly T[], test: TestFn<T>): Promise<T[]> {
+  return cancellableDdmin(items, (candidate) => test(candidate));
+}
+
+/**
+ * The same search, for tests that need to know their position or when to stop.
+ * Whatever a test does after its signal has aborted is ignored.
+ */
+export async function cancellableDdmin<T>(
   items: readonly T[],
-  test: TestFn<T>,
+  test: CancellableTestFn<T>,
 ): Promise<T[]> {
   let current = [...items];
   let n = 2;
+  let round = 0;
 
   while (current.length >= 2) {
     const chunks = split(current, n);
-    const failingChunk = await firstFailing(chunks, test);
+    const failingChunk = await firstFailing(chunks, ++round, test);
     if (failingChunk) {
       current = failingChunk;
       n = 2;
@@ -38,7 +61,7 @@ export async function ddmin<T>(
     // With two chunks, each complement is the other chunk: already tested.
     if (n > 2) {
       const complements = chunks.map((_, i) => chunks.toSpliced(i, 1).flat(1) as T[]);
-      const failingComplement = await firstFailing(complements, test);
+      const failingComplement = await firstFailing(complements, ++round, test);
       if (failingComplement) {
         current = failingComplement;
         n -= 1;
@@ -70,15 +93,31 @@ function split<T>(items: readonly T[], n: number): T[][] {
  */
 async function firstFailing<T>(
   candidates: readonly T[][],
-  test: TestFn<T>,
+  round: number,
+  test: CancellableTestFn<T>,
 ): Promise<T[] | undefined> {
-  const verdicts = candidates.map(async (candidate) => test(candidate));
+  const controllers = candidates.map(() => new AbortController());
+  const cancelAbove = (index: number) => {
+    for (const controller of controllers.slice(index + 1)) controller.abort();
+  };
+  const verdicts = candidates.map(async (candidate, index) => {
+    const verdict = await test(candidate, { round, index, signal: controllers[index]!.signal });
+    // The winner cannot have a higher index than this, even if a lower one is
+    // still running.
+    if (verdict === "FAIL") cancelAbove(index);
+    return verdict;
+  });
   // A rejection above the winning index is never awaited below. Mark it as
   // handled so that it does not surface as an unhandled rejection.
   for (const verdict of verdicts) verdict.catch(() => {});
 
-  for (const [i, verdict] of verdicts.entries()) {
-    if ((await verdict) === "FAIL") return candidates[i];
+  try {
+    for (const [i, verdict] of verdicts.entries()) {
+      if ((await verdict) === "FAIL") return candidates[i];
+    }
+    return undefined;
+  } catch (error) {
+    cancelAbove(-1);
+    throw error;
   }
-  return undefined;
 }

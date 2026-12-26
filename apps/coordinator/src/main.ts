@@ -1,0 +1,35 @@
+import { writeFile } from "node:fs/promises";
+import { connectQueue, connectRedis } from "@rewind/queue";
+import { LocalStorage } from "@rewind/recordings";
+import { buildHash } from "@rewind/replayer";
+import { runCoordinator } from "./coordinator.js";
+import { Store } from "./store.js";
+
+// The coordinator's process. When anything it needs breaks, it exits and is
+// started again: the same path as after a crash.
+try {
+  const [store, queue, state, build] = await Promise.all([
+    Store.connect(env("DATABASE_URL")),
+    connectQueue(env("RABBITMQ_URL")),
+    connectRedis(env("REDIS_URL")),
+    buildHash(),
+  ]);
+  await runCoordinator({
+    store,
+    queue,
+    state,
+    build,
+    storage: new LocalStorage("."),
+    // For the health check in deploy/compose/rewind.yaml.
+    onReady: () => writeFile("/tmp/ready", ""),
+  });
+} catch (error) {
+  console.error(error);
+  process.exit(1);
+}
+
+function env(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Set the ${name} environment variable`);
+  return value;
+}

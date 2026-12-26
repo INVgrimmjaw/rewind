@@ -86,15 +86,20 @@ export class Stack {
   }
 }
 
-/** Two ports that are free right now, held together so that they differ. */
-export async function freePorts(): Promise<{ kafkaPort: number; postgresPort: number }> {
+/** Ports that are free right now, held together so that they differ. */
+export async function findFreePorts(count: number): Promise<number[]> {
   const open = () =>
     new Promise<ReturnType<typeof createServer>>((resolve, reject) => {
       const server = createServer().once("error", reject);
       server.listen(0, "127.0.0.1", () => resolve(server));
     });
-  const servers = [await open(), await open()];
-  const [kafkaPort, postgresPort] = servers.map((s) => (s.address() as AddressInfo).port);
+  const servers = await Promise.all(Array.from({ length: count }, open));
+  const ports = servers.map((s) => (s.address() as AddressInfo).port);
   await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))));
+  return ports;
+}
+
+export async function freePorts(): Promise<{ kafkaPort: number; postgresPort: number }> {
+  const [kafkaPort, postgresPort] = await findFreePorts(2);
   return { kafkaPort: kafkaPort!, postgresPort: postgresPort! };
 }

@@ -29,6 +29,12 @@
     },
     {
       "path": "../../apps/replayer/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/queue/tsconfig.build.json"
+    },
+    {
+      "path": "../../apps/coordinator/tsconfig.build.json"
     }
   ]
 }

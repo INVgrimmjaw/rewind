@@ -31,10 +31,9 @@ services:
   # Not started by "up". "npm run replay" runs it once per replay.
   replayer:
     profiles: [replay]
-    image: rewind-replayer
-    build:
-      context: ../..
-      dockerfile: deploy/images/replayer.Dockerfile
+    image: rewind
+    pull_policy: never
+    entrypoint: ["node", "apps/replayer/dist/cli.js"]
     environment:
       REPLAY_DATABASE_URL: postgres://replay:rewind-local@postgres:5432/replay
     depends_on:

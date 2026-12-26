@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export * from "./shrink.js";
+
 const id = z.string().min(1);
 const quantity = z.int().positive();
 /** Money in the smallest currency unit. */

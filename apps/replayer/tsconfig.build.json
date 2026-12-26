@@ -17,6 +17,9 @@
     },
     {
       "path": "../../packages/recordings/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/queue/tsconfig.build.json"
     }
   ]
 }

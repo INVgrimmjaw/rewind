@@ -19,7 +19,13 @@
     "record": "npm run build --silent && node apps/recorder/dist/cli.js",
     "replay": "npm run build --silent && node apps/replayer/dist/in-container.js",
     "replay:verify": "npm run build && node tools/demo/dist/replay-verify.js",
-    "replay:local": "npm run build --silent && node apps/replayer/dist/cli.js"
+    "replay:local": "npm run build --silent && node apps/replayer/dist/cli.js",
+    "rewind:up": "npm run build --silent && node apps/coordinator/dist/cli.js up",
+    "rewind:down": "npm run build --silent && node apps/coordinator/dist/cli.js down",
+    "shrink": "npm run build --silent && node apps/coordinator/dist/cli.js start",
+    "shrink:watch": "npm run build --silent && node apps/coordinator/dist/cli.js watch",
+    "shrink:cancel": "npm run build --silent && node apps/coordinator/dist/cli.js cancel",
+    "shrink:verify": "npm run build && node tools/demo/dist/shrink-verify.js"
   },
   "devDependencies": {
     "@babel/core": "^8.1.9",
@@ -28,6 +34,7 @@
     "@types/pg": "^8.23.1",
     "eslint": "^10.17.0",
     "fast-check": "^5.0.1",
+    "rolldown": "^1.6.0",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }

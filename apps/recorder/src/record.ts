@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CAPTURE_TOPIC, parseCapturedDelivery, type CapturedDelivery } from "@rewind/contracts";
 import { checkFollows, writeRecording, type RecordingStorage } from "@rewind/recordings";
-import { readTopic } from "@rewind/sdk";
+import { readTopic } from "@rewind/sdk/kafka";
 import pg from "pg";
 
 export interface RecordOptions {

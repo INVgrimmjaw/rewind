@@ -6,7 +6,7 @@ Rewind records the events flowing between services. When something breaks, it re
 
 > 5,000 recorded messages in, 4 messages out: "these, in this order, make stock go negative."
 
-**Status:** milestones 1 to 3 are built: the `ddmin` algorithm, the demo shop, and record and replay from the command line. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
+**Status:** milestones 1 to 4 are built: the `ddmin` algorithm, the demo shop, record and replay, and automatic shrinking from the command line. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
 
 ## Contents
 
@@ -17,6 +17,7 @@ Rewind records the events flowing between services. When something breaks, it re
 - [The demo shop and its planted bug](#the-demo-shop-and-its-planted-bug)
 - [Running the demo shop](#running-the-demo-shop)
 - [Recording and replaying](#recording-and-replaying)
+- [Shrinking a recording](#shrinking-a-recording)
 - [The shrinking algorithm](#the-shrinking-algorithm)
 - [Making replays deterministic](#making-replays-deterministic)
 - [Contracts](#contracts)
@@ -167,7 +168,7 @@ npm run demo:down
 
 | Command | What it does |
 |---|---|
-| `npm run record -- --service inventory` | Saves everything captured for a service so far to `.rewind/recordings`, and its metadata to PostgreSQL |
+| `npm run record -- --service inventory` | Saves everything captured for a service so far to `.rewind/recordings`, and its metadata to Rewind's own PostgreSQL, which it starts if needed |
 | `npm run replay -- <path or uri>` | Resets a throwaway database, replays the recording and prints `FAIL`, `PASS` or `UNRESOLVED` |
 | `npm run replay:local -- <path or uri>` | The same without a container. Slower on Windows and macOS, but needs no image build |
 | `npm run replay:verify` | The milestone 3 check: records a run and replays it 20 times, then tries the 4 expected messages with and without each one |
@@ -189,7 +190,50 @@ Measured on one Windows machine with Docker Desktop, replaying a 5,088-message r
 | Replayer on Windows, using `node:http` | 141 s | 33 ms |
 | Replayer in a container next to PostgreSQL | 67 s | 16 ms |
 
-The metadata is lost with the demo's in-memory database, but the recording files stay and can still be replayed.
+## Shrinking a recording
+
+```sh
+npm run rewind:up -- --workers 4        # RabbitMQ, Redis, PostgreSQL, the coordinator and workers
+npm run shrink -- <recording>           # prints the messages that cause the failure
+npm run rewind:down
+```
+
+To try it without recording anything, use `fixtures/recordings/small.ndjson.gz` (86 messages) or `large.ndjson.gz` (5,088 messages).
+
+| Command | What it does |
+|---|---|
+| `npm run rewind:up -- --workers 4` | Builds the image and starts Rewind with 1 to 8 workers (default 2). Run it again to change the number |
+| `npm run shrink -- <path or uri>` | Starts a session and follows it. `--no-slice` skips slicing, `--no-cache` ignores verdicts of earlier sessions, `--detach` does not wait |
+| `npm run shrink:watch -- <session>` | Follows a session that is already running |
+| `npm run shrink:cancel -- <session>` | Cancels a session |
+| `npm run rewind:down` | Removes the containers. Sessions stay in Docker volumes |
+| `npm run shrink:verify` | The milestone 4 check on the small recording. Takes about 6 minutes |
+| `npm run shrink:verify -- --full` | The same on the 5,088-message recording. Takes over an hour |
+
+The ports are 15674 for RabbitMQ, 16379 for Redis and 15433 for PostgreSQL. Change them with `REWIND_RABBITMQ_PORT`, `REWIND_REDIS_PORT` and `REWIND_POSTGRES_PORT`. Sessions run one after another.
+
+### What happens when something breaks
+
+| Failure | What Rewind does |
+|---|---|
+| A worker dies | RabbitMQ gives its job to another worker. Only that replay is repeated |
+| The coordinator or its database dies | On restart it runs the search again from the start, answered by the verdicts saved in PostgreSQL. Replays that were queued or running are not published again. Taking over the session can take 30 seconds, until the old lock expires |
+| A replay fails for reasons outside the recording, such as a database outage | No verdict. The job is retried, then moves to `rewind.jobs.dead` and counts as `UNRESOLVED` for that session only. The result says so, since it may then not be minimal |
+| That happens while confirming or verifying | The session ends as `ERROR` |
+| Redis is unavailable | Nothing is lost. The coordinator starts no new replays until it can renew its lock |
+| A connection breaks | The process exits and Docker starts it again, as after a crash |
+| Rewind's code changes during a session | The session ends as `ERROR`, because verdicts of different code must not be mixed |
+
+### How long it takes
+
+Measured on one Windows laptop with Docker Desktop, without slicing, so that `ddmin` does the work. Both runs give the identical message set, by the same path:
+
+| Recording | 1 worker | 4 workers |
+|---|---|---|
+| 5,088 messages | 1,172.5 s (191 replays) | 563.7 s (230 replays) |
+| 86 messages | 61.4 s (80 replays) | 32.7 s (93 replays) |
+
+Four workers start some replays that turn out not to be needed, so they run more of them. With slicing, the 5,088-message recording takes 129.1 s with 4 workers. Every result is in [docs/milestone-4-results.md](docs/milestone-4-results.md).
 
 ## The shrinking algorithm
 
@@ -199,15 +243,19 @@ The metadata is lost with the demo's in-memory database, but the recording files
 |---|---|
 | `FAIL` | The same invariant broke. This candidate still reproduces the bug |
 | `PASS` | The replay finished and the invariant held |
-| `UNRESOLVED` | The replay crashed, timed out or broke a different invariant. Treated as "does not reproduce" |
+| `UNRESOLVED` | The replay crashed, timed out or showed only a different violation. Treated as "does not reproduce" |
 
 Matching on the **same** invariant matters. Otherwise the search can drift to an unrelated bug.
 
 ### Steps
 
-**1. Slice first.** Keep only messages that share an entity (such as the SKU or its orders) with the failure. Replay the slice. If it still fails, continue with it; if not, go back to the full recording.
+**1. Confirm.** Replay the full recording 3 times. All three must break the same invariant for the same entity, such as one SKU, at the same message. From here on, only that violation counts as `FAIL`.
 
-**2. Run `ddmin`.**
+**2. Shorten.** Drop every message after the one that broke the invariant. Then replay the shortened recording once, before shrinking it. It must show the same violation on the same SKU at the same message. If it does not, go back to the full recording.
+
+**3. Slice.** Keep only messages that share an entity (such as the SKU or the order) with the message that broke the invariant. Replay the slice. If it still fails, continue with it; if not, go back to the result of step 2.
+
+**4. Run `ddmin`.**
 
 ```text
 ddmin(messages):
@@ -230,7 +278,7 @@ ddmin(messages):
 
 Messages always keep their original relative order.
 
-**3. Verify.** Replay the final result several times. Report it only if every run fails.
+**5. Verify.** Replay the final result 3 times. Report it only if every run fails.
 
 ### Guarantee
 
@@ -240,8 +288,8 @@ The result is **1-minimal**: removing any single message makes the failure disap
 
 - Publish every candidate in a round at once.
 - If several candidates fail, pick the one with the lowest index, not the first to finish. The search then takes the same path every time.
-- Once a failing candidate is found and all lower-indexed ones have finished, cancel the rest through a Redis flag.
-- Look up each candidate in the verdict cache before publishing it.
+- As soon as a candidate fails, cancel all higher-indexed ones through a Redis flag, because the winner cannot be among them. Lower-indexed ones continue, since one of them may still win.
+- Look up each candidate in this session's verdicts, then in the verdict cache, before publishing it.
 
 ## Making replays deterministic
 
@@ -258,7 +306,7 @@ This is the hardest part of the project. If the same messages can give different
 
 An ESLint rule bans `Date.now()`, `new Date()`, `Math.random()` and `crypto.randomUUID()` in service handlers. Handlers also do not see a message's `occurredAt`, because captures do not store it.
 
-Before shrinking, the full recording is replayed 3 times. If the verdicts differ, the session ends as `FLAKY` with an explanation.
+Before shrinking, the full recording is replayed 3 times. If the results differ, the session ends as `FLAKY` with an explanation.
 
 ### SDK usage
 
@@ -334,38 +382,51 @@ Two deliveries of one message share a `messageId` but have different `deliveryId
 | Name | Type | Purpose |
 |---|---|---|
 | `rewind.commands` | Quorum queue | Start and cancel sessions |
-| `rewind.jobs` | Quorum queue, delivery limit 3 | One replay per message, consumer prefetch 1 |
+| `rewind.jobs` | Quorum queue, delivery limit 3 | One replay per message, consumer prefetch 1. A job is tried once, then up to 3 more times |
 | `rewind.results` | Quorum queue | Verdicts returned to the coordinator |
 | `rewind.dlx` | Exchange | Receives jobs that exceed the delivery limit |
 | `rewind.jobs.dead` | Quorum queue | Dead jobs. The coordinator records them as `UNRESOLVED` |
 
 ```json
 {
-  "jobId": "job_01",
+  "jobId": "ses_01.4.2",
   "sessionId": "ses_01",
   "round": 4,
   "candidateIndex": 2,
-  "recordingUri": "gs://rewind-recordings/rec_01.ndjson.gz",
+  "recordingUri": "file:///recordings/rec_01.ndjson.gz",
+  "build": "9f2c…",
   "seqs": [12, 57, 1841, 1842],
   "invariant": "stock-not-negative",
-  "timeoutMs": 30000
+  "expected": "sku:A",
+  "timeoutMs": 30400
 }
 ```
 
-Workers acknowledge a job only after its result has been published with a publisher confirm. A job can therefore run twice, so the coordinator ignores repeated results for the same `jobId`.
+`expected` names the violation to look for, and is null while confirming. `build` identifies the code to replay; a worker with other code refuses the job. `jobId` depends only on the job's place in the search, so a restarted coordinator recognises the results of jobs it sent before.
+
+Workers report `started`, `finished` with a verdict, or `cancelled`, which is not a verdict. They acknowledge a job only after its result has been published with a publisher confirm. A job can therefore run twice, so the coordinator ignores repeated results for the same `jobId`.
 
 ### Redis keys
 
 | Key | Contents | Expiry |
 |---|---|---|
 | `rewind:verdict:{hash}` | Cached verdict | 7 days |
-| `rewind:cancel:{sessionId}:{round}` | Tells workers to skip the rest of a round | 1 hour |
+| `rewind:cancel:{sessionId}:{round}` | An index. Workers skip candidates of this round above it, and check once a second during a replay | 1 hour |
 | `rewind:lock:session:{sessionId}` | Stops two coordinators running one session | 30 seconds, renewed |
 | `rewind:progress:{sessionId}` | Pub/Sub channel for live progress | None |
 
-`hash` is the SHA-256 of the recording ID, service image digest, invariant version and ordered `seqs`. Including the image digest means a code change never reuses an old verdict. Never cache a verdict caused by an infrastructure failure.
+`hash` is the SHA-256 of the recording's contents, the build, the invariant, the expected violation and the ordered `seqs`. The build is a hash of the compiled services, packages, replayer and invariants, so a code change never reuses an old verdict. Verdicts caused by an infrastructure failure or a timeout are never cached. Confirm and verify replays never use the cache, because repeating them is their purpose.
 
-After every round the coordinator saves its state to PostgreSQL, so a restarted coordinator can resume.
+### Sessions in PostgreSQL
+
+| Table | Contents |
+|---|---|
+| `sessions` | Recording, options, status and result |
+| `replays` | One row per job: its place in the search, whether RabbitMQ has it, its verdict and where that came from |
+| `attempts` | One row each time a worker starts a job. Shows which replays ran more than once |
+| `recordings` | The recording index |
+
+A job is saved before it is published, and marked once RabbitMQ has confirmed it. A verdict is saved before it is used. A restarted coordinator therefore needs no other saved state: `ddmin` always takes the same path, so running it again on the saved verdicts leads to the same point.
 
 ### REST API
 
@@ -382,6 +443,8 @@ After every round the coordinator saves its state to PostgreSQL, so a restarted 
 Session status: `QUEUED`, `CONFIRMING`, `SHRINKING`, `VERIFYING`, then one of `DONE`, `NOT_REPRODUCED`, `FLAKY`, `CANCELLED` or `ERROR`.
 
 ## Replay sandboxes
+
+This section describes milestone 6. Until then, each worker is a container that starts the service as a new process for every candidate and claims one of 8 throwaway databases in a shared in-memory PostgreSQL.
 
 Starting a pod for every candidate would be too slow, so Rewind keeps a pool of warm pods. Each pod contains:
 
@@ -415,9 +478,9 @@ rewind/
 ├── README.md
 ├── apps/
 │   ├── api/                 Express API
-│   ├── coordinator/         Shrinking sessions
+│   ├── coordinator/         Shrinking sessions and their command line
 │   ├── recorder/            Kafka to recording files
-│   ├── replayer/            Command line now, sandbox pods later
+│   ├── replayer/            Replays: command line and workers
 │   └── web/                 React app
 ├── services/
 │   ├── orders/
@@ -426,20 +489,22 @@ rewind/
 ├── packages/
 │   ├── contracts/           Zod schemas and shared types
 │   ├── ddmin/               Pure algorithm, no I/O
+│   ├── queue/               RabbitMQ queues and Redis keys
 │   ├── recordings/          Recording file format and storage
 │   └── sdk/                 Service SDK: live, capture and replay
 ├── tools/
-│   ├── demo/                Runs the demo shop and checks its stock
+│   ├── demo/                Runs the demo shop, and the checks for each milestone
 │   └── traffic-generator/   Seeded, repeatable traffic
+├── fixtures/recordings/     Two recordings with a known answer
 ├── deploy/
-│   ├── compose/             Local infrastructure
-│   ├── images/              Container images
+│   ├── compose/             The demo shop, and Rewind itself
+│   ├── images/              The container image
 │   ├── helm/rewind/         Helm chart
 │   └── terraform/           GCP resources
 └── package.json             npm workspaces
 ```
 
-**Stack:** Node.js, TypeScript, Express, React with Vite, PostgreSQL, npm workspaces. The Kafka client is `@platformatic/kafka`, used only inside `packages/sdk`. It replaced `@confluentinc/kafka-javascript`, whose native module is blocked by application control policies on some Windows machines. Suggested clients for the rest are `amqplib` and `ioredis`.
+**Stack:** Node.js, TypeScript, Express, React with Vite, PostgreSQL, npm workspaces. The Kafka client is `@platformatic/kafka`, used only inside `packages/sdk`. It replaced `@confluentinc/kafka-javascript`, whose native module is blocked by application control policies on some Windows machines. RabbitMQ and Redis are used through `amqplib` and `ioredis`, only inside `packages/queue`.
 
 Object storage sits behind a small interface: local disk in development, Cloud Storage in production.
 
@@ -467,8 +532,8 @@ Build in this order. Each one ends with something that works.
 **Done when:** the same recording gives the same verdict 20 times in a row.
 
 ### 4. Automatic shrinking
-- [ ] RabbitMQ jobs, coordinator and Redis verdict cache
-- [ ] Cancellation, dead-lettering and resume after a restart
+- [x] RabbitMQ jobs, coordinator and Redis verdict cache
+- [x] Cancellation, dead-lettering and resume after a restart
 
 **Done when:** a recording of 5,000 messages shrinks to the expected 4, even if a worker is killed partway through.
 

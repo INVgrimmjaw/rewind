@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { Agent, request } from "node:http";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { CapturedDelivery } from "@rewind/contracts";
 
 export type Verdict = "FAIL" | "PASS" | "UNRESOLVED";
@@ -17,6 +19,8 @@ export interface ReplayResult {
   handled: number;
   /** A hash of everything the service would have published, in order. */
   publishedDigest: string;
+  /** The verdict is `UNRESOLVED` only because the time ran out. */
+  timedOut: boolean;
 }
 
 export interface DriveOptions {
@@ -28,6 +32,8 @@ export interface DriveOptions {
   findViolation(): Promise<string | undefined>;
   /** For all deliveries together. Starting the service is not included. */
   timeoutMs: number;
+  /** Stops the replay. `drive` then rejects with the signal's reason. */
+  signal?: AbortSignal;
 }
 
 const START_TIMEOUT_MS = 20_000;
@@ -44,10 +50,12 @@ export function defaultTimeoutMs(messageCount: number): number {
 /**
  * Starts the service in a new process, feeds it the deliveries one at a time
  * and checks the invariant after each one. It throws, without a verdict, if
- * the service cannot start: that says nothing about the deliveries.
+ * the service cannot start or is killed from outside: that says nothing about
+ * the deliveries.
  */
 export async function drive(options: DriveOptions): Promise<ReplayResult> {
-  const { entry, databaseUrl, deliveries, findViolation, timeoutMs } = options;
+  const { entry, databaseUrl, deliveries, findViolation, timeoutMs, signal } = options;
+  signal?.throwIfAborted();
   const child = spawn(process.execPath, [entry], {
     // Only what the service needs. It gets no Kafka or other credentials.
     env: {
@@ -61,24 +69,30 @@ export async function drive(options: DriveOptions): Promise<ReplayResult> {
   const published = createHash("sha256");
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   let handled = 0;
+  let timedOut = false;
   const finish = (result: Pick<ReplayResult, "verdict" | "reason" | "seq">): ReplayResult => ({
     ...result,
     handled,
+    timedOut,
     publishedDigest: published.digest("hex"),
   });
 
   try {
     const port = await portOf(child);
-    const signal = AbortSignal.timeout(timeoutMs);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const stopped = signal ? AbortSignal.any([timeout, signal]) : timeout;
     for (const delivery of deliveries) {
       const { seq } = delivery;
       try {
-        const { status, answer } = await deliver(delivery, port, agent, signal);
+        const { status, answer } = await deliver(delivery, port, agent, stopped);
         if (status !== 200)
           return finish({ verdict: "UNRESOLVED", seq, reason: `${answer.error}` });
         published.update(JSON.stringify(answer.published));
       } catch (error) {
-        const reason = signal.aborted
+        signal?.throwIfAborted();
+        timedOut = timeout.aborted;
+        if (!timedOut) await assertNotKilled(child);
+        const reason = timedOut
           ? `The replay took longer than ${timeoutMs} ms`
           : `The service stopped responding: ${error}`;
         return finish({ verdict: "UNRESOLVED", seq, reason });
@@ -147,6 +161,18 @@ function portOf(child: ChildProcess): Promise<number> {
       resolve(Number(port));
     });
   });
+}
+
+/**
+ * A service that crashes says something about the deliveries. One that was
+ * killed, by an operator or because the machine ran out of memory, does not.
+ */
+async function assertNotKilled(child: ChildProcess): Promise<void> {
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  if (!exited())
+    await Promise.race([once(child, "exit"), sleep(1000, undefined, { ref: false })]);
+  if (child.signalCode === "SIGKILL" || child.signalCode === "SIGTERM")
+    throw new Error(`The service was killed with ${child.signalCode}`);
 }
 
 async function stop(child: ChildProcess): Promise<void> {

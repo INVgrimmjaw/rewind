@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { CAPTURE_TOPIC, parseMessage, TOPICS, type Message } from "@rewind/contracts";
-import { connectAdmin, connectConsumer, connectProducer } from "@rewind/sdk";
+import { connectAdmin, connectConsumer, connectProducer } from "@rewind/sdk/kafka";
 import {
   createPlan,
   expectedOutcome,

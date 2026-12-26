@@ -20,6 +20,9 @@
     },
     {
       "path": "../../packages/sdk/tsconfig.build.json"
+    },
+    {
+      "path": "../../apps/coordinator/tsconfig.build.json"
     }
   ]
 }

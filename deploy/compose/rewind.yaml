@@ -1,0 +1,126 @@
+# Rewind itself, for development: the coordinator, its workers and what they need.
+# Start it with "npm run rewind:up". The demo shop it records is in compose.yaml.
+# Not for production: single nodes, no TLS, fixed passwords. Ports are published
+# on this machine only.
+name: rewind-engine
+
+x-app: &app
+  image: rewind
+  pull_policy: never
+  init: true
+  restart: unless-stopped
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.4.2-alpine
+    # RabbitMQ stores its data under the host name, so it must not change.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: rewind
+      RABBITMQ_DEFAULT_PASS: rewind-local
+      # Two schedulers that do not spin. By default there is one per CPU, and
+      # they compete with the workers.
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "+S 2:2 +sbwt none +sbwtdcpu none +sbwtdio none"
+    ports:
+      - "127.0.0.1:${REWIND_RABBITMQ_PORT:-15674}:5672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      # Not rabbitmq-diagnostics: it runs as root and, if it comes first, creates
+      # a cookie file that the server cannot read. The port opens last.
+      test: ["CMD", "nc", "-z", "127.0.0.1", "5672"]
+      interval: 10s
+      timeout: 3s
+      start_period: 180s
+      start_interval: 1s
+
+  # Only a shortcut: everything in it can be rebuilt, so nothing is saved.
+  redis:
+    image: redis:8.12.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${REWIND_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      start_interval: 500ms
+
+  # Sessions, verdicts and the recording index. On disk, with normal crash safety.
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: rewind
+      POSTGRES_DB: rewind
+      POSTGRES_PASSWORD: rewind-local
+    ports:
+      - "127.0.0.1:${REWIND_POSTGRES_PORT:-15433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck: &postgres-health
+      # TCP, because the image's setup server listens only on a socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER:-postgres} -d postgres"]
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+      start_interval: 500ms
+
+  # Throwaway databases for replays, in memory. A worker claims one of them.
+  replay-postgres:
+    image: postgres:18-alpine
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off"]
+    environment:
+      POSTGRES_PASSWORD: rewind-local
+    volumes:
+      - ./replay-postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck: *postgres-health
+
+  coordinator:
+    <<: *app
+    command: ["apps/coordinator/dist/main.js"]
+    environment: &connections
+      DATABASE_URL: postgres://rewind:rewind-local@postgres:5432/rewind
+      RABBITMQ_URL: amqp://rewind:rewind-local@rabbitmq:5672
+      REDIS_URL: redis://redis:6379
+    volumes: &recordings
+      - ${REWIND_RECORDINGS_DIR:-../../.rewind/recordings}:/recordings:ro
+    healthcheck:
+      # Written by the coordinator once its tables exist and it takes commands.
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+      start_interval: 500ms
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  worker:
+    <<: *app
+    command: ["${REWIND_WORKER:-apps/replayer/dist/worker-main.js}"]
+    environment:
+      RABBITMQ_URL: amqp://rewind:rewind-local@rabbitmq:5672
+      REDIS_URL: redis://redis:6379
+      # One per worker. Keep this in step with replay-postgres-init.sql.
+      REPLAY_DATABASE_URLS: "\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_1,\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_2,\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_3,\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_4,\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_5,\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_6,\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_7,\
+        postgres://replay:rewind-local@replay-postgres:5432/replay_8"
+    volumes: *recordings
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      replay-postgres: { condition: service_healthy }
+
+volumes:
+  rabbitmq-data:
+  postgres-data:

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildImage } from "./image.js";
 
 // Runs the replayer's CLI in a container next to PostgreSQL. A replay makes
 // about seven database round trips per message, and each is several times slower
@@ -24,17 +25,10 @@ if (path !== undefined) {
   }
 }
 
-// With the base image stored locally, later builds are faster and work offline.
-const baseImage = "node:24-alpine";
-if (spawnSync("docker", ["image", "inspect", baseImage], { stdio: "ignore" }).status !== 0)
-  spawnSync("docker", ["pull", "--quiet", baseImage], { stdio: ["ignore", "ignore", "inherit"] });
-
-// Building first means a changed service is never replayed from an old image.
-const build = spawnSync("docker", [...compose, "build", "--quiet", "replayer"], {
-  stdio: ["ignore", "ignore", "pipe"],
-});
-if (build.status !== 0) {
-  console.error(`Could not build the replayer image\n${build.stderr}`);
+try {
+  await buildImage();
+} catch (error) {
+  console.error((error as Error).message);
   process.exit(3);
 }
 

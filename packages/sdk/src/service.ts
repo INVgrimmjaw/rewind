@@ -4,7 +4,6 @@ import type { AddressInfo } from "node:net";
 import { topicOf, type EventType } from "@rewind/contracts";
 import pg from "pg";
 import type { Handler, Transaction } from "./handle.js";
-import { connectConsumer, connectProducer } from "./kafka.js";
 import { receive, type Redactions } from "./live.js";
 import { createReplayServer } from "./replay.js";
 
@@ -34,6 +33,7 @@ export function createService({ name, schema, redact = {} }: ServiceOptions): Se
   const handlers = new Map<EventType, Handler<EventType>>();
 
   async function live(pool: pg.Pool): Promise<never> {
+    const { connectConsumer, connectProducer } = await import("./kafka.js");
     const brokers = env("KAFKA_BROKERS").split(",");
     await pool.query("CREATE SEQUENCE IF NOT EXISTS rewind_capture_seq");
     const producer = connectProducer(name, brokers);
