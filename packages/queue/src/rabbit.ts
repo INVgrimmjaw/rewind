@@ -20,7 +20,7 @@ const JOB_DELIVERY_LIMIT = 3;
 export type Decision = "ack" | "retry" | "return" | "reject";
 
 export interface Consumer {
-  /** Takes no more messages. Resolves when those being handled are done. */
+  /** Takes no more messages. Resolves when RabbitMQ knows the end of those being handled. */
   stop(): Promise<void>;
 }
 
@@ -47,10 +47,11 @@ export async function connectQueue(url: string): Promise<Queue> {
   const failed = new Promise<never>((_, reject) => (fail = reject));
   failed.catch(() => {}); // Callers may not be waiting for it yet.
 
+  const onClose = () => fail(new Error("The RabbitMQ channel closed"));
   const openChannel = async (): Promise<ConfirmChannel> => {
     const channel = await connection.createConfirmChannel();
     channel.on("error", fail);
-    channel.on("close", () => fail(new Error("The RabbitMQ channel closed")));
+    channel.on("close", onClose);
     return channel;
   };
   connection.on("error", fail);
@@ -95,6 +96,10 @@ export async function connectQueue(url: string): Promise<Queue> {
         async stop() {
           await channel.cancel(consumerTag); // Nothing is delivered after the answer.
           await Promise.all(handling);
+          // Closing only the connection can overtake the last answer. The job
+          // would then be delivered again, and that would count as a failure.
+          channel.off("close", onClose);
+          await channel.close();
         },
       };
     },
