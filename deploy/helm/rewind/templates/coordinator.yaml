@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coordinator
+  labels: {{- include "rewind.labels" (list . "coordinator") | nindent 4 }}
+spec:
+  replicas: 1
+  # Two would be safe, because each search is locked. The second would only wait.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "rewind.selector" (list . "coordinator") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list . "coordinator") | nindent 8 }}
+    spec:
+      {{- include "rewind.pod" (list 1000 1000) | nindent 6 }}
+      initContainers:
+        {{- include "rewind.waitForDatabases" . | nindent 8 }}
+      containers:
+        - name: coordinator
+          {{- include "rewind.image" . | nindent 10 }}
+          args: [apps/coordinator/dist/main.js]
+          env:
+            {{- include "rewind.queueEnv" . | nindent 12 }}
+            {{- include "rewind.databaseEnv" . | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          {{- include "rewind.fileProbes" . | nindent 10 }}
+          {{- include "rewind.container" (list . "coordinator") | nindent 10 }}
+      volumes:
+        - { name: tmp, emptyDir: {} }

@@ -38,21 +38,43 @@ export async function runDemo(
   { keepContainers = false } = {},
 ): Promise<RunResult> {
   const stack = new Stack(stackOptions);
+  try {
+    await stack.reset();
+    return await runShop(options, {
+      brokers: stack.brokers,
+      inventoryDatabaseUrl: stack.databaseUrl("inventory"),
+      startServices: (duplicate) =>
+        stack.startServices(duplicate ? { DUPLICATE_PAYMENT_ORDER_ID: duplicate } : {}),
+    });
+  } finally {
+    stack.stopServices();
+    if (!keepContainers) await stack.remove();
+  }
+}
+
+export interface Shop {
+  brokers: string[];
+  inventoryDatabaseUrl: string;
+  /**
+   * Called once the topics exist, with the order whose payment is to be
+   * published twice. Rejects if a service stops, and never resolves.
+   */
+  startServices(duplicate: string | undefined): Promise<never>;
+}
+
+/** Runs one seed through an empty shop and checks the stock. */
+export async function runShop(options: RunOptions, shop: Shop): Promise<RunResult> {
   const plan = createPlan(options);
   const timeoutMs = Math.max(MIN_TIMEOUT_MS, options.orders * TIMEOUT_MS_PER_ORDER);
   const timeout = new AbortController();
   const closers: (() => unknown)[] = [];
   try {
-    await stack.reset();
-
-    const admin = connectAdmin(stack.brokers);
+    const admin = connectAdmin(shop.brokers);
     closers.push(() => admin.close());
     await admin.createTopics([...TOPICS, CAPTURE_TOPIC]);
 
     const failed = Promise.race([
-      stack.startServices(
-        options.duplicate ? { DUPLICATE_PAYMENT_ORDER_ID: plan.duplicate.orderId } : {},
-      ),
+      shop.startServices(options.duplicate ? plan.duplicate.orderId : undefined),
       sleep(timeoutMs, undefined, { signal: timeout.signal }).then(() => {
         throw new Error(`The shop did not finish within ${timeoutMs / 1000} s`);
       }),
@@ -60,9 +82,9 @@ export async function runDemo(
 
     const events: Message[] = [];
     const traffic = async () => {
-      const producer = connectProducer("traffic-generator", stack.brokers);
+      const producer = connectProducer("traffic-generator", shop.brokers);
       closers.push(() => producer.close());
-      const watcher = await connectConsumer(WATCHER, stack.brokers, ["shop.inventory"]);
+      const watcher = await connectConsumer(WATCHER, shop.brokers, ["shop.inventory"]);
       closers.push(() => watcher.close());
       const watching = (async () => {
         for await (const delivery of watcher.deliveries()) {
@@ -103,13 +125,11 @@ export async function runDemo(
     };
     await Promise.race([traffic(), failed]);
 
-    const stock = await readStock(stack.databaseUrl("inventory"));
+    const stock = await readStock(shop.inventoryDatabaseUrl);
     return check(options, plan, stock, events);
   } finally {
     timeout.abort();
-    stack.stopServices();
     await Promise.allSettled(closers.reverse().map((close) => close()));
-    if (!keepContainers) await stack.remove();
   }
 }
 

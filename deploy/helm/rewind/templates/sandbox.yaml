@@ -1,0 +1,166 @@
+# Replays, in a namespace of their own. KEDA starts a worker as a Kubernetes Job
+# when RabbitMQ has jobs. The worker handles many, and stops by itself when there
+# are none, so nothing ever removes a busy worker.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: worker
+  namespace: {{ .Values.sandboxNamespace }}
+  labels: {{- include "rewind.labels" (list . "worker") | nindent 4 }}
+spec:
+  pollingInterval: 5
+  minReplicaCount: 0
+  maxReplicaCount: {{ .Values.workers.max }}
+  # Finished Jobs stay for 10 minutes, see below. These only need to be higher.
+  successfulJobsHistoryLimit: 100
+  failedJobsHistoryLimit: 100
+  rollout:
+    strategy: gradual # Running workers finish what they do.
+  scalingStrategy:
+    strategy: default # One worker per job up to the limit, minus running ones.
+  triggers:
+    - type: rabbitmq
+      metadata:
+        queueName: rewind.jobs
+        # Only this protocol also counts jobs that are being replayed.
+        protocol: http
+        mode: QueueLength
+        value: "1"
+      authenticationRef:
+        name: queue-monitor
+  jobTargetRef:
+    parallelism: 1
+    completions: 1
+    # A lost worker is replaced by KEDA, and not by Kubernetes as well.
+    backoffLimit: 0
+    podReplacementPolicy: Failed
+    ttlSecondsAfterFinished: 600
+    template:
+      metadata:
+        labels: {{- include "rewind.labels" (list . "worker") | nindent 10 }}
+      spec:
+        restartPolicy: Never
+        terminationGracePeriodSeconds: 30
+        {{- include "rewind.pod" (list 1000 1000) | nindent 8 }}
+        # Sidecars: they are ready before the replayer starts and stop after it.
+        initContainers:
+          # A throwaway database in memory, as in deploy/compose/rewind.yaml. Only
+          # this pod can reach it.
+          - name: postgres
+            restartPolicy: Always
+            image: {{ .Values.images.postgres }}
+            args:
+              - postgres
+              - -c
+              - listen_addresses=127.0.0.1
+              - -c
+              - fsync=off
+              - -c
+              - synchronous_commit=off
+              - -c
+              - shared_buffers=64MB
+              - -c
+              - max_wal_size=64MB
+              - -c
+              - min_wal_size=32MB
+            env:
+              {{- include "rewind.secret" (list "POSTGRES_PASSWORD" "rewind-replay-database") | nindent 14 }}
+              - { name: POSTGRES_USER, value: replay }
+              - { name: POSTGRES_DB, value: replay }
+            volumeMounts:
+              - { name: database, mountPath: /var/lib/postgresql }
+              - { name: database-run, mountPath: /var/run/postgresql }
+              - { name: database-tmp, mountPath: /tmp }
+            {{- include "rewind.postgresProbes" "replay" | nindent 12 }}
+            {{- include "rewind.container" (list . "replayPostgres" 70) | nindent 12 }}
+          # Runs the service under test. It has no credentials at all: the
+          # replayer tells it which throwaway database to use.
+          - name: service
+            restartPolicy: Always
+            {{- include "rewind.image" . | nindent 12 }}
+            args: [apps/replayer/dist/launcher-main.js]
+            volumeMounts:
+              - { name: service-tmp, mountPath: /tmp }
+            startupProbe:
+              exec:
+                command: [wget, -q, -O, /dev/null, "http://127.0.0.1:7070/healthz"]
+              periodSeconds: 1
+              failureThreshold: 60
+            livenessProbe:
+              exec:
+                command: [wget, -q, -O, /dev/null, "http://127.0.0.1:7070/healthz"]
+              periodSeconds: 20
+              timeoutSeconds: 5
+            {{- include "rewind.container" (list . "service") | nindent 12 }}
+        containers:
+          - name: replayer
+            {{- include "rewind.image" . | nindent 12 }}
+            args: [apps/replayer/dist/worker-main.js]
+            env:
+              {{- include "rewind.queueEnv" . | nindent 14 }}
+              {{- include "rewind.secret" (list "REPLAY_PASSWORD" "rewind-replay-database") | nindent 14 }}
+              - name: REPLAY_DATABASE_URLS
+                value: postgres://replay:$(REPLAY_PASSWORD)@127.0.0.1:5432/replay
+              - name: SERVICE_LAUNCHER_URL
+                value: http://127.0.0.1:7070
+              - name: WORKER_IDLE_SECONDS
+                value: {{ .Values.workers.idleSeconds | quote }}
+            volumeMounts:
+              - { name: replayer-tmp, mountPath: /tmp }
+            {{- include "rewind.fileProbes" . | nindent 12 }}
+            {{- include "rewind.container" (list . "replayer") | nindent 12 }}
+        volumes:
+          - name: database
+            emptyDir:
+              medium: Memory
+              sizeLimit: 256Mi
+          - { name: database-run, emptyDir: {} }
+          - { name: database-tmp, emptyDir: {} }
+          - { name: service-tmp, emptyDir: {} }
+          - { name: replayer-tmp, emptyDir: {} }
+---
+# A RabbitMQ user of its own, which can see how long queues are but not read them.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: queue-monitor
+  namespace: {{ .Values.sandboxNamespace }}
+  labels: {{- include "rewind.labels" (list . "worker") | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: host
+      name: rewind-queue-monitor
+      key: host
+---
+# Nothing gets in. Out goes only what a replay needs: no internet, no Kubernetes
+# API, and not Rewind's own database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox
+  namespace: {{ .Values.sandboxNamespace }}
+  labels: {{- include "rewind.labels" (list . "worker") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- range $name, $port := dict "rabbitmq" 5672 "redis" 6379 "recordings" 8080 }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+          podSelector:
+            matchLabels: {{- include "rewind.selector" (list $ $name) | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $port }} }
+    {{- end }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }

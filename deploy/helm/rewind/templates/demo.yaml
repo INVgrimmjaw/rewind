@@ -1,0 +1,216 @@
+{{- if .Values.demo.enabled }}
+# Kafka and the demo shop. A Job sends the orders and records what the inventory
+# service received. All of it lives in memory or temporary directories.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka
+  labels: {{- include "rewind.labels" (list . "kafka") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "rewind.selector" (list . "kafka") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list . "kafka") | nindent 8 }}
+    spec:
+      {{- include "rewind.pod" (list 1000 1000) | nindent 6 }}
+      containers:
+        - name: kafka
+          image: {{ .Values.images.kafka }}
+          # The same settings as in deploy/compose/compose.yaml.
+          env:
+            - { name: KAFKA_NODE_ID, value: "1" }
+            - { name: KAFKA_PROCESS_ROLES, value: "broker,controller" }
+            - { name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093" }
+            - { name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER }
+            - { name: KAFKA_LISTENERS, value: "SHOP://:9092,CONTROLLER://localhost:9093" }
+            - { name: KAFKA_ADVERTISED_LISTENERS, value: "SHOP://kafka.{{ .Release.Namespace }}.svc.cluster.local:9092" }
+            - { name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "SHOP:PLAINTEXT,CONTROLLER:PLAINTEXT" }
+            - { name: KAFKA_INTER_BROKER_LISTENER_NAME, value: SHOP }
+            - { name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS, value: "1" }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1" }
+            - { name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1" }
+            - { name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0" }
+            - { name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false" }
+          ports:
+            - { name: kafka, containerPort: 9092 }
+          volumeMounts:
+            - { name: config, mountPath: /opt/kafka/config }
+            - { name: logs, mountPath: /opt/kafka/logs }
+            - { name: tmp, mountPath: /tmp }
+          startupProbe:
+            tcpSocket: { port: kafka }
+            periodSeconds: 1
+            failureThreshold: 120
+          readinessProbe:
+            tcpSocket: { port: kafka }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: kafka }
+            periodSeconds: 20
+            timeoutSeconds: 5
+          {{- include "rewind.container" (list . "kafka") | nindent 10 }}
+      volumes:
+        - { name: config, emptyDir: {} }
+        - { name: logs, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  labels: {{- include "rewind.labels" (list . "kafka") | nindent 4 }}
+spec:
+  selector: {{- include "rewind.selector" (list . "kafka") | nindent 4 }}
+  ports:
+    - { name: kafka, port: 9092, targetPort: kafka }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-postgres
+  labels: {{- include "rewind.labels" (list . "shop-postgres") | nindent 4 }}
+data:
+  # As in deploy/compose/postgres-init.sql.
+  init.sh: |
+    psql -v ON_ERROR_STOP=1 -v password="$POSTGRES_PASSWORD" --username postgres --dbname shop <<'SQL'
+    {{- range list "orders" "payments" "inventory" }}
+    CREATE ROLE {{ . }} LOGIN PASSWORD :'password';
+    CREATE SCHEMA {{ . }} AUTHORIZATION {{ . }};
+    {{- end }}
+    SQL
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-postgres
+  labels: {{- include "rewind.labels" (list . "shop-postgres") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "rewind.selector" (list . "shop-postgres") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list . "shop-postgres") | nindent 8 }}
+    spec:
+      {{- include "rewind.pod" (list 70 70) | nindent 6 }}
+      containers:
+        - name: postgres
+          image: {{ .Values.images.postgres }}
+          args: [postgres, -c, fsync=off, -c, synchronous_commit=off]
+          env:
+            {{- include "rewind.secret" (list "POSTGRES_PASSWORD" "rewind-shop") | nindent 12 }}
+            - { name: POSTGRES_DB, value: shop }
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          volumeMounts:
+            - { name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true }
+            - { name: data, mountPath: /var/lib/postgresql }
+            - { name: run, mountPath: /var/run/postgresql }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            tcpSocket: { port: postgres }
+            periodSeconds: 5
+          {{- include "rewind.postgresProbes" "postgres" | nindent 10 }}
+          {{- include "rewind.container" (list . "shopPostgres") | nindent 10 }}
+      volumes:
+        - name: init
+          configMap:
+            name: shop-postgres
+        - { name: data, emptyDir: {} }
+        - { name: run, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop-postgres
+  labels: {{- include "rewind.labels" (list . "shop-postgres") | nindent 4 }}
+spec:
+  selector: {{- include "rewind.selector" (list . "shop-postgres") | nindent 4 }}
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }
+{{- range list "orders" "payments" "inventory" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop-{{ . }}
+  labels: {{- include "rewind.labels" (list $ (printf "shop-%s" .)) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "rewind.selector" (list $ (printf "shop-%s" .)) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list $ (printf "shop-%s" .)) | nindent 8 }}
+    spec:
+      {{- include "rewind.pod" (list 1000 1000) | nindent 6 }}
+      containers:
+        # Until the Job has created the topics, it stops and is started again.
+        - name: {{ . }}
+          {{- include "rewind.image" $ | nindent 10 }}
+          args: [services/{{ . }}/dist/index.js]
+          env:
+            {{- include "rewind.secret" (list "SHOP_PASSWORD" "rewind-shop") | nindent 12 }}
+            - name: DATABASE_URL
+              value: postgres://{{ . }}:$(SHOP_PASSWORD)@shop-postgres:5432/shop
+            - { name: KAFKA_BROKERS, value: "kafka:9092" }
+            {{- if eq . "payments" }}
+            - name: DUPLICATE_PAYMENT_ORDER_ID
+              value: {{ required "Set demo.duplicatePaymentOrderId" $.Values.demo.duplicatePaymentOrderId | quote }}
+            {{- end }}
+          # No probes: it has no port to ask. It exits by itself when it loses
+          # Kafka or its database.
+          {{- include "rewind.container" (list $ "shopService") | nindent 10 }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: shop-orders-once
+  labels: {{- include "rewind.labels" (list . "shop-orders-once") | nindent 4 }}
+spec:
+  # Not again by itself: the shop is no longer empty then.
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list . "shop-orders-once") | nindent 8 }}
+    spec:
+      restartPolicy: Never # And no probes, because it ends by itself.
+      {{- include "rewind.pod" (list 1000 1000) | nindent 6 }}
+      initContainers:
+        - name: wait
+          {{- include "rewind.image" . | nindent 10 }}
+          command: [sh, -c, "until nc -z kafka 9092 && nc -z shop-postgres 5432 && nc -z postgres 5432; do sleep 1; done"]
+          {{- include "rewind.container" (list . "recordings") | nindent 10 }}
+      containers:
+        - name: orders
+          {{- include "rewind.image" . | nindent 10 }}
+          args: [tools/demo/dist/in-cluster.js]
+          env:
+            {{- include "rewind.databaseEnv" . | nindent 12 }}
+            {{- include "rewind.secret" (list "SHOP_PASSWORD" "rewind-shop") | nindent 12 }}
+            - name: INVENTORY_DATABASE_URL
+              value: postgres://inventory:$(SHOP_PASSWORD)@shop-postgres:5432/shop
+            - { name: KAFKA_BROKERS, value: "kafka:9092" }
+            - { name: SEED, value: {{ .Values.demo.seed | quote }} }
+            - { name: ORDERS, value: {{ .Values.demo.orders | quote }} }
+            - { name: DUPLICATE_PAYMENT_ORDER_ID, value: {{ .Values.demo.duplicatePaymentOrderId | quote }} }
+            - { name: RECORDINGS_DIRECTORY, value: /recordings/files }
+          volumeMounts:
+            - { name: recordings, mountPath: /recordings }
+          {{- include "rewind.container" (list . "coordinator") | nindent 10 }}
+      volumes:
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: recordings
+{{- end }}

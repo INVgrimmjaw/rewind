@@ -1,0 +1,55 @@
+# Sessions, verdicts and the recording index. Sandboxes cannot reach it.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels: {{- include "rewind.labels" (list . "postgres") | nindent 4 }}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {{- include "rewind.selector" (list . "postgres") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list . "postgres") | nindent 8 }}
+    spec:
+      {{- include "rewind.pod" (list 70 70) | nindent 6 }}
+      containers:
+        - name: postgres
+          image: {{ .Values.images.postgres }}
+          env:
+            {{- include "rewind.secret" (list "POSTGRES_PASSWORD" "rewind-postgres") | nindent 12 }}
+            - { name: POSTGRES_USER, value: rewind }
+            - { name: POSTGRES_DB, value: rewind }
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql }
+            - { name: run, mountPath: /var/run/postgresql }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            tcpSocket: { port: postgres }
+            periodSeconds: 5
+          {{- include "rewind.postgresProbes" "rewind" | nindent 10 }}
+          {{- include "rewind.container" (list . "postgres") | nindent 10 }}
+      volumes:
+        - { name: run, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ .Values.storage.postgres }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels: {{- include "rewind.labels" (list . "postgres") | nindent 4 }}
+spec:
+  selector: {{- include "rewind.selector" (list . "postgres") | nindent 4 }}
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }

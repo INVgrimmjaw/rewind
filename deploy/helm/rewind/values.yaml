@@ -1,0 +1,69 @@
+# The chart needs KEDA, two namespaces and these Secrets, which "npm run k8s:up"
+# creates first. The chart itself contains no password.
+#
+#   Namespace          Secret             Keys
+#   rewind             rewind-postgres    password
+#   both               rewind-rabbitmq    password
+#   both               rewind-redis       password
+#   rewind             rewind-definitions definitions.json (RabbitMQ's users)
+#   rewind             rewind-redis-config redis.conf
+#   rewind-sandbox     rewind-queue-monitor host (for KEDA)
+#   rewind-sandbox     rewind-replay-database password
+#   rewind             rewind-shop        password (only with demo.enabled)
+
+image:
+  repository: rewind
+  tag: latest
+  # The image is loaded into the cluster. There is no registry.
+  pullPolicy: Never
+
+# Replays run here, apart from everything else.
+sandboxNamespace: rewind-sandbox
+
+api:
+  # Host names under which the app may be opened. It has no accounts, so do not
+  # make it reachable for anyone but yourself.
+  allowedHosts: localhost,127.0.0.1
+  # Opens this port on the node. Not opened by default.
+  nodePort: null
+
+workers:
+  # Replays at the same time. Each needs about 1 GB of memory.
+  max: 2
+  # A worker that had nothing to do for this long stops.
+  idleSeconds: 60
+
+storage:
+  recordings: 1Gi
+  postgres: 1Gi
+  rabbitmq: 1Gi
+
+# Kafka and the demo shop, to record something new. Nothing else uses them.
+demo:
+  enabled: false
+  seed: 42
+  orders: 100
+  # The order whose payment is published twice, which triggers the planted bug.
+  # It follows from the two numbers above.
+  duplicatePaymentOrderId: order-0048
+
+images:
+  rabbitmq: rabbitmq:4.4.2-management-alpine
+  redis: redis:8.12.2-alpine
+  postgres: postgres:18-alpine
+  kafka: apache/kafka-native:4.1.2
+
+# Limits. The memory is also reserved, the CPU is not.
+resources:
+  api: { cpu: "1", memory: 384Mi }
+  coordinator: { cpu: "1", memory: 384Mi }
+  recordings: { cpu: 500m, memory: 128Mi }
+  rabbitmq: { cpu: "1", memory: 512Mi }
+  redis: { cpu: 500m, memory: 96Mi }
+  postgres: { cpu: "1", memory: 256Mi }
+  replayer: { cpu: "1", memory: 512Mi }
+  service: { cpu: "2", memory: 256Mi }
+  replayPostgres: { cpu: "1", memory: 320Mi }
+  kafka: { cpu: "1", memory: 512Mi }
+  shopPostgres: { cpu: 500m, memory: 256Mi }
+  shopService: { cpu: 500m, memory: 192Mi }

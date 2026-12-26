@@ -1,0 +1,57 @@
+# Only a shortcut: everything in it can be rebuilt, so nothing is saved.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  labels: {{- include "rewind.labels" (list . "redis") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "rewind.selector" (list . "redis") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list . "redis") | nindent 8 }}
+    spec:
+      {{- include "rewind.pod" (list 999 1000) | nindent 6 }}
+      containers:
+        - name: redis
+          image: {{ .Values.images.redis }}
+          args: [redis-server, /etc/redis/redis.conf]
+          env:
+            {{- include "rewind.secret" (list "REDISCLI_AUTH" "rewind-redis") | nindent 12 }}
+          ports:
+            - { name: redis, containerPort: 6379 }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /etc/redis, readOnly: true }
+          startupProbe:
+            exec:
+              command: [sh, -c, "redis-cli ping | grep -q PONG"]
+            periodSeconds: 1
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: { port: redis }
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: [sh, -c, "redis-cli ping | grep -q PONG"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+          {{- include "rewind.container" (list . "redis") | nindent 10 }}
+      volumes:
+        - { name: data, emptyDir: {} }
+        - name: config
+          secret:
+            secretName: rewind-redis-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels: {{- include "rewind.labels" (list . "redis") | nindent 4 }}
+spec:
+  selector: {{- include "rewind.selector" (list . "redis") | nindent 4 }}
+  ports:
+    - { name: redis, port: 6379, targetPort: redis }

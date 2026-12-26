@@ -1,0 +1,68 @@
+# Offers the recordings read-only, in the way that Cloud Storage does. Sandboxes
+# read from it because they cannot mount a volume of another namespace.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recordings
+  labels: {{- include "rewind.labels" (list . "recordings") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "rewind.selector" (list . "recordings") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rewind.labels" (list . "recordings") | nindent 8 }}
+    spec:
+      {{- include "rewind.pod" (list 1000 1000) | nindent 6 }}
+      containers:
+        - name: recordings
+          {{- include "rewind.image" . | nindent 10 }}
+          args: [packages/recordings/dist/serve.js]
+          env:
+            - { name: RECORDINGS_BUCKET, value: recordings }
+            - { name: RECORDINGS_DIRECTORY, value: /recordings/files }
+            - { name: SAMPLES_DIRECTORY, value: /app/fixtures/recordings }
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - { name: recordings, mountPath: /recordings }
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 1
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+          {{- include "rewind.container" (list . "recordings") | nindent 10 }}
+      volumes:
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: recordings
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: recordings
+  labels: {{- include "rewind.labels" (list . "recordings") | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.storage.recordings }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recordings
+  labels: {{- include "rewind.labels" (list . "recordings") | nindent 4 }}
+spec:
+  selector: {{- include "rewind.selector" (list . "recordings") | nindent 4 }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }
