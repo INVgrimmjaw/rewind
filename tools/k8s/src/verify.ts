@@ -31,6 +31,8 @@ const { values } = parseArgs({
     browser: { type: "string", default: "chrome" },
     /** Only the first search, to see whether the cluster works at all. */
     smoke: { type: "boolean", default: false },
+    /** Only the demo shop, in a cluster that was started with it. */
+    demo: { type: "boolean", default: false },
   },
 });
 const { log } = console;
@@ -59,8 +61,9 @@ let limit = 2;
 /** What the search of deletePods is compared with. */
 let smallBaseline: Search | undefined;
 try {
-  await part("From zero workers to a result", fromZero);
-  if (!values.smoke) {
+  if (values.demo) await part("A recording from the demo shop", recordDemo);
+  else await part("From zero workers to a result", fromZero);
+  if (!values.smoke && !values.demo) {
     await part("The recording of 5,088 messages, then back to zero", largeThenZero);
     await part("One worker and two", compare);
     await part("Pods deleted during a search", deletePods);
@@ -83,6 +86,7 @@ if (peaks.length > 0) {
 }
 log(`\n${failures.length === 0 ? "PASS" : `FAIL:\n  ${failures.join("\n  ")}`}`);
 if (values.smoke) log("Only the smoke test was run");
+if (values.demo) log("Only the demo shop was checked");
 log(`Took ${seconds(started)} s`);
 process.exitCode = failures.length === 0 ? 0 : 1;
 
@@ -96,6 +100,24 @@ async function fromZero(): Promise<void> {
   await until("the first replay", 180, async () => (await readSearch(id)).attempts.length > 0);
   log(`       the first replay began ${seconds(pressed)} s after the button was pressed`);
   await expectResult(small);
+}
+
+/** The chart's Job sends orders through the shop, then records them. */
+async function recordDemo(): Promise<void> {
+  const job = ["-n", APP_NAMESPACE, "job/shop-orders-once"];
+  await kubectl(["wait", ...job, "--for=condition=complete", "--timeout=300s"]);
+  const output = await kubectl(["logs", ...job, "-c", "orders"]);
+  const [line = "", messages, id = ""] = /^Recorded (\d+) messages as (\S+)\. .*$/m.exec(output) ?? [];
+  check("orders went through the shop and were recorded", line !== "", line);
+  const listed = await app.listed();
+  check("the web app lists the recording", listed.length === 3 && listed.includes(id), listed.join(", "));
+  await app.startSearch({ id });
+  const { title, seqs, stock } = await app.result(small);
+  check(
+    "it shrinks to the 4 messages of the planted bug",
+    title === `4 of ${messages} messages are enough to break it` && stock === "1 1 0 −1",
+    `"${title}": ${seqs.join(", ")}. Stock after each: ${stock}`,
+  );
 }
 
 async function largeThenZero(): Promise<void> {
