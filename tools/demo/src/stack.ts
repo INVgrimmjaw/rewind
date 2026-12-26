@@ -13,6 +13,8 @@ export interface StackOptions {
   project: string;
   kafkaPort: number;
   postgresPort: number;
+  /** Another Compose file, whose settings win. */
+  override?: string;
 }
 
 /** The containers of one run, and the service processes that use them. */
@@ -76,10 +78,11 @@ export class Stack {
   }
 
   async #compose(...args: string[]): Promise<string> {
-    const { project, kafkaPort, postgresPort } = this.#options;
+    const { project, kafkaPort, postgresPort, override } = this.#options;
+    const files = ["deploy/compose/compose.yaml", ...(override ? [override] : [])];
     const { stdout } = await run(
       "docker",
-      ["compose", "-p", project, "-f", "deploy/compose/compose.yaml", ...args],
+      ["compose", "-p", project, ...files.flatMap((file) => ["-f", file]), ...args],
       {
         cwd: root,
         env: {

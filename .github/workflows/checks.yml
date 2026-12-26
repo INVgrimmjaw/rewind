@@ -11,6 +11,7 @@ on:
         required: true
         options:
           - handback:verify
+          - startup:verify
           - web:verify
           - replay:verify
           - demo:verify
