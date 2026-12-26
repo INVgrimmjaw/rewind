@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import type { Command } from "@rewind/contracts";
 import { LocalStorage, readRecording } from "@rewind/recordings";
@@ -351,6 +352,16 @@ describe("protection from other websites", () => {
         .end(),
     );
     expect(status).toBe(403);
+  });
+
+  it("answers health checks under any address, with nothing in them", async () => {
+    const health = new URL("/healthz", api.base);
+    const answer = await new Promise<[number | undefined, unknown]>((resolve) =>
+      request(health, { headers: { host: "10.244.0.7:8080" } }, async (response) =>
+        resolve([response.statusCode, await json(response)]),
+      ).end(),
+    );
+    expect(answer).toEqual([200, { status: "ok" }]);
   });
 
   it("refuses a form-like request, which browsers send without asking", async () => {

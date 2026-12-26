@@ -157,6 +157,8 @@ export function createApp(options: AppOptions): Express {
 
   const app = express();
   app.disable("x-powered-by");
+  // Before the guard, because health checks use the container's own address.
+  app.get("/healthz", (_, response) => void response.json({ status: "ok" }));
   app.use(guard(options.allowedHosts));
   app.use("/api", api);
   if (options.webDirectory) {

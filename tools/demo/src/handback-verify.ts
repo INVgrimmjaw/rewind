@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { connectQueue, QUEUES, type Queue } from "@rewind/queue";
+import { connectQueue, QUEUES, type Decision, type Queue } from "@rewind/queue";
 import { connect, type GetMessage } from "amqplib";
 import { findFreePorts } from "./stack.js";
 
@@ -44,6 +44,24 @@ try {
   await withJob((message, channel) => channel.ack(message));
   check("it can still be done", (await queue.waiting(QUEUES.jobs)) === 0);
 
+  // The same through the code that workers use, which stops after every job.
+  await queue.publish(QUEUES.jobs, { job: "returned" });
+  for (let i = 0; i < HANDBACKS; i++) await handleOne(async () => "return");
+  let slowJobDone = false;
+  await handleOne(async () => {
+    await sleep(1000);
+    slowJobDone = true;
+    return "ack";
+  });
+  check("a worker that stops waits for the job that it is handling", slowJobDone);
+  await queue.publish(QUEUES.jobs, { job: "too late" });
+  await sleep(500);
+  check(
+    "a stopped worker takes no more jobs, and lost none",
+    (await queue.waiting(QUEUES.jobs)) === 1 && (await queue.waiting(QUEUES.dead)) === 0,
+  );
+  await withJob((message, channel) => channel.ack(message));
+
   await queue.publish(QUEUES.jobs, { job: "rejected" });
   let rejections = 0;
   while (rejections < HANDBACKS && (await queue.waiting(QUEUES.dead)) === 0) {
@@ -60,6 +78,20 @@ console.log(failures.length === 0 ? "\nPASS" : `\nFAIL: ${failures.join("; ")}`)
 process.exitCode = failures.length === 0 ? 0 : 1;
 
 type Channel = Awaited<ReturnType<Awaited<ReturnType<typeof connect>>["createChannel"]>>;
+
+/** Consumes until the first job arrives, then stops while it is being handled. */
+async function handleOne(handler: () => Promise<Decision>): Promise<void> {
+  const worker = await connectQueue(url);
+  let arrived!: () => void;
+  const arrival = new Promise<void>((resolve) => (arrived = resolve));
+  const consumer = await worker.consume(QUEUES.jobs, 1, async () => {
+    arrived();
+    return handler();
+  });
+  await Promise.race([arrival, sleep(10_000).then(() => Promise.reject(new Error("No job")))]);
+  await consumer.stop();
+  await worker.close();
+}
 
 /** Takes the only job, does something with it, and disconnects cleanly. */
 async function withJob<T>(work: (message: GetMessage, channel: Channel) => T): Promise<T> {

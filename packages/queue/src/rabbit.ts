@@ -14,9 +14,15 @@ const JOB_DELIVERY_LIMIT = 3;
 /**
  * - `ack`: done with the message.
  * - `retry`: deliver it again, up to the queue's delivery limit.
+ * - `return`: deliver it again, without counting that as a failure.
  * - `reject`: never deliver it again. A job becomes a dead letter.
  */
-export type Decision = "ack" | "retry" | "reject";
+export type Decision = "ack" | "retry" | "return" | "reject";
+
+export interface Consumer {
+  /** Takes no more messages. Resolves when those being handled are done. */
+  stop(): Promise<void>;
+}
 
 export interface Queue {
   /** Resolves once RabbitMQ has confirmed that it stored the message. */
@@ -26,7 +32,7 @@ export interface Queue {
     queue: QueueName,
     prefetch: number,
     handler: (body: unknown) => Promise<Decision>,
-  ): Promise<void>;
+  ): Promise<Consumer>;
   /** Messages waiting for a consumer. Leaves out those being handled. */
   waiting(queue: QueueName): Promise<number>;
   /** Rejects when the connection breaks or a handler throws. Never resolves. */
@@ -72,13 +78,25 @@ export async function connectQueue(url: string): Promise<Queue> {
       const handleOne = async (message: ConsumeMessage) => {
         const decision = await handler(parse(message.content));
         if (decision === "ack") channel.ack(message);
+        // "nack" does not since RabbitMQ 4.3. "npm run handback:verify" checks this.
+        else if (decision === "return") channel.nack(message, false, true);
         // "reject" counts towards the delivery limit in every RabbitMQ version.
         else channel.reject(message, decision === "retry");
       };
-      await channel.consume(queue, (message) => {
+      const handling = new Set<Promise<void>>();
+      const { consumerTag } = await channel.consume(queue, (message) => {
         if (!message) return fail(new Error(`RabbitMQ stopped delivering ${queue}`));
-        handleOne(message).catch(fail);
+        const handled = handleOne(message)
+          .catch(fail)
+          .finally(() => handling.delete(handled));
+        handling.add(handled);
       });
+      return {
+        async stop() {
+          await channel.cancel(consumerTag); // Nothing is delivered after the answer.
+          await Promise.all(handling);
+        },
+      };
     },
 
     waiting: async (queue) => (await main.checkQueue(queue)).messageCount,

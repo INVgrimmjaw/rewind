@@ -57,6 +57,8 @@ const jobResult = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("finished"), ...attempt, outcome }),
   /** Stopped because its verdict was no longer needed. Not a verdict. */
   z.strictObject({ type: z.literal("cancelled"), ...attempt }),
+  /** The worker had to stop. Another one gets the job. Not a verdict. */
+  z.strictObject({ type: z.literal("returned"), ...attempt }),
 ]);
 export type JobResult = z.infer<typeof jobResult>;
 

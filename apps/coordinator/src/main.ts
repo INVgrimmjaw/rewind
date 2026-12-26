@@ -1,12 +1,13 @@
-import { writeFile } from "node:fs/promises";
 import { connectQueue, connectRedis } from "@rewind/queue";
 import { anyReader } from "@rewind/recordings";
-import { buildHash } from "@rewind/replayer";
+import { buildHash, reportReady } from "@rewind/replayer";
 import { Store } from "@rewind/store";
 import { runCoordinator } from "./coordinator.js";
 
 // The coordinator's process. When anything it needs breaks, it exits and is
-// started again: the same path as after a crash.
+// started again: the same path as after a crash. The same goes for SIGTERM, which
+// the first process in a container would otherwise ignore.
+process.once("SIGTERM", () => process.exit(0));
 try {
   const [store, queue, state, build] = await Promise.all([
     Store.connect(env("DATABASE_URL")),
@@ -20,8 +21,7 @@ try {
     state,
     build,
     storage: anyReader(process.env.STORAGE_URL),
-    // For the health check in deploy/compose/rewind.yaml.
-    onReady: () => writeFile("/tmp/ready", ""),
+    onReady: reportReady,
   });
 } catch (error) {
   console.error(error);

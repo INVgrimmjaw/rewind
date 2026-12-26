@@ -22,6 +22,7 @@ it("accepts valid messages unchanged", () => {
   for (const result of [
     { type: "started", ...attempt },
     { type: "cancelled", ...attempt },
+    { type: "returned", ...attempt },
     { type: "finished", ...attempt, outcome },
   ])
     expect(parseJobResult(result)).toEqual(result);

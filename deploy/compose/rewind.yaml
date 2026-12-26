@@ -111,8 +111,7 @@ services:
       - "127.0.0.1:${REWIND_PORT:-8080}:8080"
     volumes: *recordings
     healthcheck:
-      # Written once it answers requests.
-      test: ["CMD", "test", "-f", "/tmp/ready"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 3s
       start_period: 60s

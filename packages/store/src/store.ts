@@ -78,7 +78,7 @@ export interface Attempt {
   worker: string;
   startedAt: Date;
   /** Null if the worker never reported back. */
-  end: "finished" | "cancelled" | null;
+  end: "finished" | "cancelled" | "returned" | null;
 }
 
 // The lock is held until all of it is done, since several processes may start at

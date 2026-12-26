@@ -26,6 +26,10 @@ export interface WorkerOptions {
   name: string;
   /** The code in this image. See `buildHash`. */
   build: string;
+  /** Stops by itself after this long without a job. By default it never does. */
+  idleMs?: number | undefined;
+  /** Tells the worker to stop now. A job that it is replaying goes back to the queue. */
+  signal?: AbortSignal;
   /** For checks that need a replay to go wrong. The last argument is the real one. */
   replay?: (job: Job, signal: AbortSignal, replay: ReplayJob) => Promise<JobOutcome>;
   cancelCheckMs?: number;
@@ -34,12 +38,40 @@ export interface WorkerOptions {
 
 class Cancelled extends Error {}
 
-/** Replays jobs, one at a time, until the connection to RabbitMQ breaks. */
-export async function runWorker(options: WorkerOptions): Promise<never> {
-  const { queue } = options;
-  await queue.consume(QUEUES.jobs, 1, createJobHandler(options));
+/**
+ * Replays jobs, one at a time, until it is idle or told to stop. Rejects when
+ * the connection to RabbitMQ breaks.
+ */
+export async function runWorker(options: WorkerOptions): Promise<void> {
+  const { queue, idleMs, signal } = options;
+  const handle = createJobHandler(options);
+  let stop!: () => void;
+  const stopped = new Promise<void>((resolve) => (stop = resolve));
+  if (signal?.aborted) return;
+  signal?.addEventListener("abort", stop, { once: true });
+
+  let idle: NodeJS.Timeout | undefined;
+  const rest = () => {
+    if (idleMs !== undefined) idle = setTimeout(stop, idleMs);
+  };
+  const consumer = await queue.consume(QUEUES.jobs, 1, async (body) => {
+    clearTimeout(idle);
+    try {
+      return await handle(body);
+    } finally {
+      rest();
+    }
+  });
+  rest();
   console.log(`worker ${options.name} ready`);
-  return queue.failed;
+  try {
+    await Promise.race([stopped, queue.failed]);
+    // A job that arrived in this moment is still handled.
+    await Promise.race([consumer.stop(), queue.failed]);
+  } finally {
+    clearTimeout(idle);
+  }
+  console.log(`worker ${options.name} stopped: ${signal?.aborted ? "asked to" : "no jobs"}`);
 }
 
 /**
@@ -54,6 +86,7 @@ export function createJobHandler({
   launcherUrl,
   name,
   build,
+  signal: stopping,
   cancelCheckMs = 1_000,
   retryDelayMs = 2_000,
   replay = (job, signal, replayJob) => replayJob(job, signal),
@@ -98,15 +131,24 @@ export function createJobHandler({
 
     const stop = new AbortController();
     let timer: NodeJS.Timeout | undefined;
+    const signal = stopping ? AbortSignal.any([stop.signal, stopping]) : stop.signal;
+    let started = false;
     try {
       if (await isCancelled()) throw new Cancelled();
+      stopping?.throwIfAborted();
+      started = true;
       await publish({ type: "started", ...attempt });
       timer = setInterval(async () => {
         if (await isCancelled()) stop.abort(new Cancelled());
       }, cancelCheckMs);
-      const outcome = await replay(job, stop.signal, replayJob);
+      const outcome = await replay(job, signal, replayJob);
       await publish({ type: "finished", ...attempt, outcome });
     } catch (error) {
+      if (stopping?.aborted) {
+        console.log(`${jobId} goes back to the queue, because this worker has to stop`);
+        if (started) await publish({ type: "returned", ...attempt });
+        return "return";
+      }
       if (!(error instanceof Cancelled)) {
         // Not a verdict: something other than the messages went wrong. The pause
         // gives it a moment to recover before the next worker tries.

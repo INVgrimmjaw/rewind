@@ -1,6 +1,5 @@
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { connectQueue, connectRedis, QUEUES } from "@rewind/queue";
 import { LocalStorage, ObjectStorage } from "@rewind/recordings";
@@ -38,8 +37,11 @@ try {
   });
   const server = app.listen(Number(process.env.PORT ?? 8080));
   await once(server, "listening");
-  // For the health check in deploy/compose/rewind.yaml.
-  await writeFile("/tmp/ready", "");
+  process.once("SIGTERM", () => {
+    server.close(() => process.exit(0));
+    // Live progress never ends by itself. Browsers open it again elsewhere.
+    setTimeout(() => process.exit(0), 2_000);
+  });
   console.log("api ready");
   await Promise.race([queue.failed, store.failed, once(server, "error")]);
 } catch (error) {
