@@ -33,7 +33,13 @@ export class Stack {
   /** Deletes this project's containers and data, then starts empty ones. */
   async reset(): Promise<void> {
     await this.remove();
-    await this.#compose("up", "--detach", "--wait");
+    try {
+      await this.#compose("up", "--detach", "--wait");
+    } catch (error) {
+      // The error only says that a container stopped, not why.
+      const logs = await this.#compose("logs", "--no-color", "--tail", "60", "kafka", "postgres");
+      throw new Error(`The containers did not start: ${error}\n${logs}`);
+    }
   }
 
   async remove(): Promise<void> {
@@ -69,9 +75,9 @@ export class Stack {
     for (const child of this.#children.splice(0)) child.kill();
   }
 
-  async #compose(...args: string[]): Promise<void> {
+  async #compose(...args: string[]): Promise<string> {
     const { project, kafkaPort, postgresPort } = this.#options;
-    await run(
+    const { stdout } = await run(
       "docker",
       ["compose", "-p", project, "-f", "deploy/compose/compose.yaml", ...args],
       {
@@ -83,6 +89,7 @@ export class Stack {
         },
       },
     );
+    return stdout;
   }
 }
 

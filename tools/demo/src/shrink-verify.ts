@@ -73,7 +73,8 @@ try {
   await engine.down({ volumes: true });
   await scenario("4 workers", 4, async (rig) => {
     baseline = await rig.shrink("4 workers", { slice: false });
-    rig.check("every replay ran exactly once", repeatedJobs(baseline).length === 0);
+    const repeated = repeatedJobs(baseline);
+    rig.check("every replay ran exactly once", repeated.length === 0, repeated.join(", "));
     messages = baseline.session.result!.messages.map(
       (m) => `seq ${m.seq}  ${m.type}  ${m.messageId}  ${m.entities.join(" ")}`,
     );
@@ -237,6 +238,7 @@ async function scenario(
 ): Promise<void> {
   if (values.only && !["4 workers", values.only].includes(name)) return;
   const rig = createRig(name);
+  const failedBefore = failures.length;
   log(`--   ${name}: starting`);
   try {
     await engine.up(workers, workerEntry);
@@ -244,9 +246,11 @@ async function scenario(
   } catch (error) {
     rig.check("finished without an error", false, String(error));
     console.error(error);
-    const logs = ["logs", "--tail", "15", "coordinator", "worker"];
-    console.error(await engine.compose(logs).catch(String));
   } finally {
+    if (failures.length > failedBefore) {
+      const logs = ["logs", "--timestamps", "--tail", "40", "coordinator", "worker"];
+      console.error(await engine.compose(logs).catch(String));
+    }
     await rig.disconnect();
   }
 }
