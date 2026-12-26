@@ -127,3 +127,11 @@ Each entry is a question I would normally have asked, what I chose, and why. The
 **Choice:** 15 seconds instead of the chart's 60, only while comparing 1 and 2 workers.
 
 **Why:** every search has to start without workers, and 12 of them would each wait a minute. It changes nothing within a search. That workers stop after 60 seconds is checked separately.
+
+### 18. What happens when Kafka's image crashes as it starts?
+
+**Choice:** with Docker Compose, the container tries up to 3 times, and the checks say when that happened. This is not a full solution: the image can also hang. What to do about that is for you to decide, see [BLOCKED.md](BLOCKED.md).
+
+**Why:** without it, one crash stops the demo shop from starting.
+
+**Undo:** remove `command` in `deploy/compose/compose.yaml`.

@@ -23,6 +23,7 @@ Rewind records the events flowing between services. When something breaks, it re
 - [Making replays deterministic](#making-replays-deterministic)
 - [Contracts](#contracts)
 - [Replay sandboxes](#replay-sandboxes)
+- [Running on Kubernetes](#running-on-kubernetes)
 - [Web app](#web-app)
 - [Repository layout](#repository-layout)
 - [Milestones](#milestones)
@@ -147,7 +148,8 @@ You need Node.js 24 or later and Docker. Run `npm install` once, then:
 | `npm run demo` | Deletes the demo's containers and data, starts empty ones, runs seed 42 and shows the stock of the expected SKU going negative |
 | `npm run demo -- --no-duplicate` | The same run without the duplicate payment. No stock goes negative |
 | `npm run demo -- --seed 7 --orders 500` | A different or larger run |
-| `npm run demo:verify` | 10 runs with the duplicate and 10 without, each from empty containers. Takes about 6 minutes |
+| `npm run demo:verify` | 10 runs with the duplicate and 10 without, each from empty containers. Takes about 6 minutes. In GitHub Actions about 1 run in 4 fails because Kafka does not start, see [docs/BLOCKED.md](docs/BLOCKED.md) |
+| `npm run startup:verify` | Checks that the shop starts even if Kafka's image crashes first, and that workers can claim databases at the same moment |
 | `npm run demo:down` | Removes the containers that `npm run demo` leaves running |
 | `npm test` | Unit and property-based tests. Needs no Docker |
 
@@ -237,6 +239,7 @@ The ports are 15674 for RabbitMQ, 16379 for Redis and 15433 for PostgreSQL. Chan
 
 | Failure | What Rewind does |
 |---|---|
+| A worker is told to stop, for example because its pod is deleted | It hands its job back, and another worker takes it. This does not count as a failure |
 | A worker dies | RabbitMQ gives its job to another worker. Only that replay is repeated |
 | The coordinator or its database dies | On restart it runs the search again from the start, answered by the verdicts saved in PostgreSQL. Replays that were queued or running are not published again. Taking over the session can take 30 seconds, until the old lock expires |
 | A replay fails for reasons outside the recording, such as a database outage | No verdict. The job is retried, then moves to `rewind.jobs.dead` and counts as `UNRESOLVED` for that session only. The result says so, since it may then not be minimal |
@@ -425,7 +428,7 @@ Two deliveries of one message share a `messageId` but have different `deliveryId
 
 `expected` names the violation to look for, and is null while confirming. `build` identifies the code to replay; a worker with other code refuses the job. `jobId` depends only on the job's place in the search, so a restarted coordinator recognises the results of jobs it sent before.
 
-Workers report `started`, `finished` with a verdict, or `cancelled`, which is not a verdict. They acknowledge a job only after its result has been published with a publisher confirm. A job can therefore run twice, so the coordinator ignores repeated results for the same `jobId`.
+Workers report `started`, `finished` with a verdict, `cancelled`, or `returned` when they have to stop. The last two are not verdicts. They acknowledge a job only after its result has been published with a publisher confirm. A job can therefore run twice, so the coordinator ignores repeated results for the same `jobId`.
 
 ### Redis keys
 
@@ -464,6 +467,8 @@ A job is saved before it is published, and marked once RabbitMQ has confirmed it
 | `POST /api/sessions/:id/cancel` | Cancel a session |
 | `GET /api/sessions/:id/reproduction` | Download the minimal reproduction |
 
+`GET /healthz` is for health checks and says only that the API answers.
+
 Errors are `{ "error": "..." }`. Live progress sends the whole state when the browser connects and after every change, always read from PostgreSQL. A Redis message only says when to look, and the API also looks every 2 seconds, so a lost message can delay the display but never make it wrong.
 
 There are no accounts. To keep other websites from using the API through the browser, it answers only under its own host names (`ALLOWED_HOSTS`) and accepts only JSON.
@@ -472,21 +477,55 @@ Session status: `QUEUED`, `CONFIRMING`, `SHRINKING`, `VERIFYING`, then one of `D
 
 ## Replay sandboxes
 
-This section describes milestone 6. Until then, each worker is a container that starts the service as a new process for every candidate and claims one of 8 throwaway databases in a shared in-memory PostgreSQL.
+This is how replays run on Kubernetes. With Docker Compose, each worker is one container that starts the service itself, and claims one of 8 throwaway databases in a shared in-memory PostgreSQL.
 
 Starting a pod for every candidate would be too slow, so Rewind keeps a pool of warm pods. Each pod contains:
 
 - **replayer**: takes a job, feeds in the messages, checks the invariant and publishes the verdict
-- **service under test**: the same image as the live service, started with `REWIND_MODE=replay`
-- **postgres**: a throwaway database, reset before each candidate
+- **service under test**: the same image as the live service. A small launcher starts it with `REWIND_MODE=replay`, as a new process for every candidate, when the replayer asks for it
+- **postgres**: a throwaway database in memory, reset before each candidate
 
 **Isolation rules**
 
 - Sandboxes run in their own `rewind-sandbox` namespace.
 - A NetworkPolicy allows traffic out only to RabbitMQ, Redis, object storage and DNS.
-- The service container receives no credentials for shared infrastructure.
-- Containers run as non-root with CPU and memory limits.
+- The service container receives no credentials for shared infrastructure. It shares the pod's network address, so it can open a connection to RabbitMQ or Redis, but has no password for them.
+- Containers run as non-root, on a read-only file system, with CPU and memory limits. Both namespaces refuse pods that do not.
 - KEDA scales the pool on the length of `rewind.jobs`, down to zero when idle.
+
+**Scaling**
+
+- KEDA starts each worker as a Kubernetes Job: one per job in `rewind.jobs`, waiting or running, up to a limit.
+- A worker handles many jobs. After 60 seconds without one it exits. Nothing else removes workers, so a busy one is never chosen.
+- A worker that is told to stop hands its job back with `basic.nack`. RabbitMQ does not count that as a failure, so a healthy job never reaches `rewind.jobs.dead` this way. `npm run handback:verify` checks this on the RabbitMQ image in use.
+
+## Running on Kubernetes
+
+You need Docker, `kind`, `kubectl`, Helm and at least 7 GB of memory. With less, use the **Kubernetes** workflow in GitHub Actions, which runs the same commands.
+
+| Command | What it does |
+|---|---|
+| `npm run k8s:up` | Creates a one-node `kind` cluster, builds and loads the image, installs KEDA and the chart, and prints the address, http://localhost:8081 |
+| `npm run k8s:up -- --set demo.enabled=true` | The same with Kafka and the demo shop, which record something new |
+| `npm run k8s:verify` | The milestone 6 check, in a real browser. It needs Chrome, or Edge with `-- --browser msedge`. It deletes the cluster and installs it again |
+| `npm run k8s:down` | Removes everything, including the recordings and sessions in the cluster |
+
+- Every call to a cluster names the context `kind-rewind` and uses its own configuration file in `.rewind`, so no other cluster can be reached.
+- Passwords are new for each cluster. They are passed through standard input, and written to no file or command line.
+- Settings are described in [deploy/helm/rewind/values.yaml](deploy/helm/rewind/values.yaml), such as `workers.max`.
+- Sandboxes read recordings from a small read-only server that speaks Cloud Storage's read API. Real Cloud Storage comes with milestone 7.
+
+### One worker and two
+
+Measured in GitHub Actions on a runner with 4 CPUs and 16 GB, each search twice, without cached verdicts and starting from zero workers. Times are from the start of the search to its end:
+
+| Search | 1 worker | 2 workers |
+|---|---|---|
+| 5,088 messages, all of them | 172.3 s and 165.7 s | 127.9 s and 127.6 s |
+| 5,088 messages, related ones first | 44.4 s and 44.4 s | 33.8 s and 35.6 s |
+| 86 messages, all of them | 25.4 s and 30.0 s | 25.6 s and 26.8 s |
+
+The second worker makes the longest search about 25% shorter. On 86 messages it makes no clear difference, because starting the workers takes most of the time. It does not halve the long search either: some steps are a single replay, extra replays turn out not to be needed, and both workers share one machine. The first replay starts 10 to 17 seconds after the button is pressed, because there is no worker until then. All runs give the same messages by the same path. See [docs/milestone-6-results.md](docs/milestone-6-results.md) for all numbers, including those of an earlier run.
 
 ## Web app
 
@@ -522,7 +561,8 @@ rewind/
 │   ├── sdk/                 Service SDK: live, capture and replay
 │   └── store/               Sessions, verdicts and the recording index in PostgreSQL
 ├── tools/
-│   ├── demo/                Runs the demo shop, and the checks for each milestone
+│   ├── demo/                Runs the demo shop, and the checks for milestones 2 to 5
+│   ├── k8s/                 Starts, checks and removes a Kubernetes cluster
 │   └── traffic-generator/   Seeded, repeatable traffic
 ├── fixtures/recordings/     Two recordings with a known answer
 ├── deploy/
@@ -535,7 +575,7 @@ rewind/
 
 **Stack:** Node.js, TypeScript, Express, React with Vite, PostgreSQL, npm workspaces. The Kafka client is `@platformatic/kafka`, used only inside `packages/sdk`. It replaced `@confluentinc/kafka-javascript`, whose native module is blocked by application control policies on some Windows machines. RabbitMQ and Redis are used through `amqplib` and `ioredis`, only inside `packages/queue`.
 
-Object storage sits behind a small interface: local disk in development, Cloud Storage in production.
+Object storage sits behind a small interface. `file://` addresses are read from local disk, and `gs://` addresses through Cloud Storage's API.
 
 ## Milestones
 
@@ -572,7 +612,7 @@ Build in this order. Each one ends with something that works.
 **Done when:** a new user can find the bug without touching the terminal.
 
 ### 6. Kubernetes
-- [ ] Helm chart, warm sandbox pool, NetworkPolicy and KEDA scaling on a local `kind` cluster
+- [x] Helm chart, warm sandbox pool, NetworkPolicy and KEDA scaling on a local `kind` cluster
 
 **Done when:** adding workers measurably shortens a session, and the numbers are recorded in this README.
 
@@ -590,6 +630,7 @@ Build in this order. Each one ends with something that works.
 | Property-based | Results always fail, are always 1-minimal and always keep message order |
 | Contract | Invalid messages are rejected at every boundary |
 | Integration | Kafka, RabbitMQ and Redis through Testcontainers |
+| Cluster | The chart's output on every test run. In GitHub Actions: scaling, network rules, credentials and lost pods on a real cluster |
 | Determinism | One recording, 20 replays, one verdict |
 | Fault injection | Kill workers and the coordinator during a session |
 | End to end | The planted bug shrinks to the expected 4 messages |

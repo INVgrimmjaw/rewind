@@ -1,6 +1,6 @@
 # Milestone 6 plan: Kubernetes
 
-**Status:** approved on 2026-12-26 with all recommended answers and the changes below. Being built.
+**Status:** approved on 2026-12-26 with all recommended answers and the changes below. Built, and every point below passes. See the [results](milestone-6-results.md), and [decisions 12 to 18](decisions.md#milestone-6) for what differs from this plan.
 
 **Done when** `npm run k8s:verify` shows all of this in GitHub Actions:
 
