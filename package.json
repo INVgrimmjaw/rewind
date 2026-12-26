@@ -5,7 +5,8 @@
   "workspaces": [
     "packages/*",
     "services/*",
-    "tools/*"
+    "tools/*",
+    "apps/*"
   ],
   "scripts": {
     "build": "tsc -b tsconfig.build.json",
@@ -13,11 +14,18 @@
     "typecheck": "npm run build && npm run typecheck --workspaces --if-present",
     "demo": "npm run build && node tools/demo/dist/demo.js",
     "demo:verify": "npm run build && node tools/demo/dist/verify.js",
-    "demo:down": "docker compose -f deploy/compose/compose.yaml down -v"
+    "demo:down": "docker compose -f deploy/compose/compose.yaml down -v",
+    "lint": "eslint services",
+    "record": "npm run build --silent && node apps/recorder/dist/cli.js",
+    "replay": "npm run build --silent && node apps/replayer/dist/cli.js",
+    "replay:verify": "npm run build && node tools/demo/dist/replay-verify.js"
   },
   "devDependencies": {
+    "@babel/core": "^8.1.9",
+    "@babel/eslint-parser": "^8.1.8",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
+    "eslint": "^10.17.0",
     "fast-check": "^5.0.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

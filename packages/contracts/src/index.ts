@@ -37,6 +37,10 @@ const topics: Record<EventType, Topic> = {
   "payment.completed": "shop.payments",
 };
 
+/** Where services copy each delivery that they handle. */
+export const CAPTURE_TOPIC = "rewind.capture";
+
+/** The shop's business topics. */
 export const TOPICS: readonly Topic[] = [...new Set(Object.values(topics))];
 export const topicOf = (type: EventType): Topic => topics[type];
 
@@ -52,9 +56,11 @@ export type Message<T extends EventType = EventType> = {
   };
 }[T];
 
+const eventType = z.enum(Object.keys(payloads) as [EventType, ...EventType[]]);
+
 const envelope = z.strictObject({
   messageId: id,
-  type: z.enum(Object.keys(payloads) as [EventType, ...EventType[]]),
+  type: eventType,
   occurredAt: timestamp,
   causationId: id.nullable(),
   payload: z.unknown(),
@@ -74,4 +80,58 @@ export function keyOf(message: Message): string {
   return topicOf(message.type) === "shop.inventory" || !("orderId" in message.payload)
     ? message.payload.sku
     : message.payload.orderId;
+}
+
+/** One delivery received by one service, as stored in a recording. */
+export type CapturedDelivery<T extends EventType = EventType> = {
+  [K in T]: {
+    schemaVersion: 1;
+    /** Unique per delivery. Redeliveries of a message share only its `messageId`. */
+    deliveryId: string;
+    service: string;
+    /** The order in which the service handled its deliveries. May have gaps. */
+    seq: number;
+    receivedAt: string;
+    source: { topic: string; partition: number; offset: number };
+    type: K;
+    messageId: string;
+    causationId: string | null;
+    entities: string[];
+    payload: Payload<K>;
+  };
+}[T];
+
+const captured = z.strictObject({
+  schemaVersion: z.literal(1),
+  deliveryId: z.uuid(),
+  // Also used to locate the service's files, so nothing path-like is allowed.
+  service: z.string().regex(/^[a-z][a-z0-9-]*$/),
+  seq: z.int().nonnegative(),
+  receivedAt: timestamp,
+  source: z.strictObject({
+    topic: id,
+    partition: z.int().nonnegative(),
+    offset: z.int().nonnegative(),
+  }),
+  type: eventType,
+  messageId: id,
+  causationId: id.nullable(),
+  entities: z.array(id),
+  payload: z.unknown(),
+});
+
+/** Validates an unknown value. Throws a `ZodError` if it is not a valid capture. */
+export function parseCapturedDelivery(value: unknown): CapturedDelivery {
+  const delivery = captured.parse(value);
+  return {
+    ...delivery,
+    payload: payloads[delivery.type].parse(delivery.payload),
+  } as CapturedDelivery;
+}
+
+/** The things a message is about, such as `order:42` and `sku:A`. */
+export function entitiesOf(payload: Payload<EventType>): string[] {
+  const entities = [`sku:${payload.sku}`];
+  if ("orderId" in payload) entities.unshift(`order:${payload.orderId}`);
+  return entities;
 }

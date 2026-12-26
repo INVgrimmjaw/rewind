@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseMessage, TOPICS, type Message } from "@rewind/contracts";
+import { CAPTURE_TOPIC, parseMessage, TOPICS, type Message } from "@rewind/contracts";
 import { connectAdmin, connectConsumer, connectProducer } from "@rewind/sdk";
 import {
   createPlan,
@@ -45,7 +45,7 @@ export async function runDemo(
 
     const admin = connectAdmin(stack.brokers);
     closers.push(() => admin.close());
-    await admin.createTopics(TOPICS);
+    await admin.createTopics([...TOPICS, CAPTURE_TOPIC]);
 
     const failed = Promise.race([
       stack.startServices(

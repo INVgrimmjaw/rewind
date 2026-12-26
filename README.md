@@ -6,7 +6,7 @@ Rewind records the events flowing between services. When something breaks, it re
 
 > 5,000 recorded messages in, 4 messages out: "these, in this order, make stock go negative."
 
-**Status:** milestones 1 and 2 are built: the `ddmin` algorithm and the demo shop. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
+**Status:** milestones 1 to 3 are built: the `ddmin` algorithm, the demo shop, and record and replay from the command line. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
 
 ## Contents
 
@@ -16,6 +16,7 @@ Rewind records the events flowing between services. When something breaks, it re
 - [Why each technology is here](#why-each-technology-is-here)
 - [The demo shop and its planted bug](#the-demo-shop-and-its-planted-bug)
 - [Running the demo shop](#running-the-demo-shop)
+- [Recording and replaying](#recording-and-replaying)
 - [The shrinking algorithm](#the-shrinking-algorithm)
 - [Making replays deterministic](#making-replays-deterministic)
 - [Contracts](#contracts)
@@ -35,7 +36,7 @@ Rewind automates that search. Its core is **delta debugging** (the `ddmin` algor
 
 ## How it works
 
-1. **Record.** Services use a small Node SDK. Every message a service receives is copied to a Kafka capture topic.
+1. **Record.** Services use a small Node SDK. Every message a service handles is first copied to a Kafka capture topic.
 2. **Detect.** An invariant is broken, such as `onHand >= 0`. The user opens the recording and picks that invariant.
 3. **Confirm.** Rewind replays the full recording in a sandbox. If the failure does not reproduce reliably, it stops and says so.
 4. **Shrink.** The coordinator splits the messages into candidate subsets. Workers replay the candidates in parallel and report pass or fail.
@@ -152,6 +153,31 @@ A run passes only if the final stock of every SKU matches what the seed predicts
 
 The services run as local Node processes for the length of the run. Each handles one message at a time: commit the database transaction, publish, then commit the Kafka offset. After a crash the last message is delivered again, so handlers are safe to run twice. The one exception is the planted bug, which means a crash can also trigger it.
 
+## Recording and replaying
+
+`npm run demo` leaves Kafka and PostgreSQL running, so its traffic can be recorded and replayed:
+
+```sh
+npm run demo
+npm run record                                   # prints the recording's details, including its uri
+npm run replay -- <uri>                          # FAIL
+npm run replay -- <uri> --seqs 12,57,141,142     # replays only these messages
+npm run demo:down
+```
+
+| Command | What it does |
+|---|---|
+| `npm run record -- --service inventory` | Saves everything captured for a service so far to `.rewind/recordings`, and its metadata to PostgreSQL |
+| `npm run replay -- <path or uri>` | Resets a throwaway database, replays the recording and prints `FAIL`, `PASS` or `UNRESOLVED` |
+| `npm run replay:verify` | The milestone 3 check: records a run and replays it 20 times, then tries the 4 expected messages with and without each one |
+| `npm run lint` | Checks service handlers for banned clock and randomness calls |
+
+The replayer starts the service in replay mode in a new process, delivers one message at a time and checks the invariant after each. It stops at the first violation and names the message that caused it. Its exit code is 0 for `PASS`, 1 for `FAIL`, 2 for `UNRESOLVED` and 3 when it could not run, for example because the database is down. That last case is not a verdict.
+
+A replay may take 30 seconds before it counts as `UNRESOLVED`. Raise `--timeout-ms` for long recordings.
+
+The metadata is lost with the demo's in-memory database, but the recording files stay and can still be replayed.
+
 ## The shrinking algorithm
 
 ### Verdicts
@@ -210,14 +236,14 @@ This is the hardest part of the project. If the same messages can give different
 
 | Source of randomness | How it is handled |
 |---|---|
-| Current time | Services call `ctx.now()`. During replay it returns the recorded time |
+| Current time | Services call `ctx.now()`. It returns the delivery's `receivedAt`, both live and during replay |
 | Random IDs | Services call `ctx.id()`. During replay it is derived from the delivery ID and a call counter |
 | Concurrency | The replayer delivers one message at a time and waits for the handler to finish |
 | Calls to other services | Not allowed inside handlers in version 1 |
 | Published messages | Captured by the SDK in replay mode and never sent |
-| Leftover state | The database is reset before every candidate |
+| Leftover state | The database is reset and the service restarted before every candidate |
 
-An ESLint rule should ban `Date.now()`, `new Date()`, `Math.random()` and `crypto.randomUUID()` in service handlers.
+An ESLint rule bans `Date.now()`, `new Date()`, `Math.random()` and `crypto.randomUUID()` in service handlers. Handlers also do not see a message's `occurredAt`, because captures do not store it.
 
 Before shrinking, the full recording is replayed 3 times. If the verdicts differ, the session ends as `FLAKY` with an explanation.
 
@@ -238,7 +264,18 @@ service.on("payment.completed", async (message, ctx) => {
 await service.start();
 ```
 
-`ctx.db` runs inside the message's transaction, and published events are sent only after it commits. Capture and replay are not built yet.
+`ctx.db` runs inside the message's transaction, and published events are sent only after it commits.
+
+`REWIND_MODE=replay` starts the same service without Kafka. It then takes captured deliveries over local HTTP and returns the events it would have published.
+
+To keep sensitive values out of recordings, give replacements for payload fields. The handler still sees the real values. Replacements must be valid for the field, so that the recording can be replayed:
+
+```ts
+createService({
+  name: "inventory",
+  redact: { "payment.completed": { amount: 1 } },
+});
+```
 
 ## Contracts
 
@@ -276,6 +313,8 @@ All records from one service share a key, so they land in one partition and stay
 ```
 
 Two deliveries of one message share a `messageId` but have different `deliveryId` values. Rewind must record both, because the duplicate is often the bug.
+
+`seq` always rises but may have gaps. Messages that a service receives but has no handler for are not captured, since they cannot change its state.
 
 ### RabbitMQ
 
@@ -364,8 +403,8 @@ rewind/
 ├── apps/
 │   ├── api/                 Express API
 │   ├── coordinator/         Shrinking sessions
-│   ├── recorder/            Kafka to object storage
-│   ├── replayer/            Runs in sandbox pods
+│   ├── recorder/            Kafka to recording files
+│   ├── replayer/            Command line now, sandbox pods later
 │   └── web/                 React app
 ├── services/
 │   ├── orders/
@@ -374,7 +413,8 @@ rewind/
 ├── packages/
 │   ├── contracts/           Zod schemas and shared types
 │   ├── ddmin/               Pure algorithm, no I/O
-│   └── sdk/                 Service SDK: live mode now, capture and replay later
+│   ├── recordings/          Recording file format and storage
+│   └── sdk/                 Service SDK: live, capture and replay
 ├── tools/
 │   ├── demo/                Runs the demo shop and checks its stock
 │   └── traffic-generator/   Seeded, repeatable traffic
@@ -406,9 +446,9 @@ Build in this order. Each one ends with something that works.
 **Done when:** a fixed seed makes stock go negative every time.
 
 ### 3. Record and replay
-- [ ] Capture topic, recorder and recording files
-- [ ] Replay mode in the SDK
-- [ ] A command-line replayer that runs without Kubernetes
+- [x] Capture topic, recorder and recording files
+- [x] Replay mode in the SDK
+- [x] A command-line replayer that runs without Kubernetes
 
 **Done when:** the same recording gives the same verdict 20 times in a row.
 
@@ -471,6 +511,7 @@ To keep the demo cheap, Kafka, RabbitMQ, Redis and PostgreSQL run inside the clu
 - Bugs caused by true concurrency inside or between services
 - Handlers that call other services or external APIs
 - Recordings that start from existing state; each one must begin with an empty database
+- Recordings of a service that crashed partway. A delivery is captured before it is handled, so one that was interrupted and delivered again appears twice, although it may have taken effect only once
 
 **Sensitive data:** recordings contain real payloads. The SDK must support redacting fields before capture, and the demo must use only generated data.
 

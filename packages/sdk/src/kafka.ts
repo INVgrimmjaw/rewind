@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   Admin,
   Consumer,
@@ -5,12 +6,19 @@ import {
   stringDeserializers,
   stringSerializers,
 } from "@platformatic/kafka";
-import { keyOf, topicOf, type Message, type Topic } from "@rewind/contracts";
+import {
+  CAPTURE_TOPIC,
+  keyOf,
+  topicOf,
+  type CapturedDelivery,
+  type Message,
+  type Topic,
+} from "@rewind/contracts";
 
 // The only file that knows which Kafka client is used.
 
 export interface Delivery {
-  topic: string;
+  source: { topic: string; partition: number; offset: number };
   /** Parsed JSON, not yet validated. */
   value: unknown;
   commit(): Promise<void>;
@@ -34,6 +42,14 @@ export function connectProducer(clientId: string, brokers: string[]) {
           key: keyOf(message),
           value: JSON.stringify(message),
         })),
+      });
+    },
+    /** All of a service's captures share a key, so they stay in order. */
+    async capture(delivery: CapturedDelivery): Promise<void> {
+      await producer.send({
+        messages: [
+          { topic: CAPTURE_TOPIC, key: delivery.service, value: JSON.stringify(delivery) },
+        ],
       });
     },
     close: () => producer.close(),
@@ -62,7 +78,11 @@ export async function connectConsumer(
     async *deliveries(): AsyncGenerator<Delivery> {
       for await (const record of stream) {
         yield {
-          topic: record.topic,
+          source: {
+            topic: record.topic,
+            partition: record.partition,
+            offset: Number(record.offset),
+          },
           value: JSON.parse(record.value),
           commit: async () => {
             await record.commit();
@@ -74,11 +94,43 @@ export async function connectConsumer(
   };
 }
 
+/** Reads a single-partition topic from its start to where it ends now. */
+export async function* readTopic(brokers: string[], topic: string): AsyncGenerator<unknown> {
+  const admin = new Admin({ clientId: "rewind-reader", bootstrapBrokers: brokers });
+  let end: bigint;
+  try {
+    const [listed] = await admin.listOffsets({
+      topics: [{ name: topic, partitions: [{ partitionIndex: 0, timestamp: -1n }] }],
+    });
+    end = listed!.partitions[0]!.offset;
+  } finally {
+    await admin.close();
+  }
+  if (end === 0n) return;
+
+  const consumer = new Consumer({
+    groupId: `rewind-reader-${randomUUID()}`,
+    clientId: "rewind-reader",
+    bootstrapBrokers: brokers,
+    deserializers: stringDeserializers,
+  });
+  try {
+    const stream = await consumer.consume({ topics: [topic], autocommit: false, mode: "earliest" });
+    for await (const record of stream) {
+      if (record.offset < end) yield JSON.parse(record.value);
+      if (record.offset >= end - 1n) return;
+    }
+    throw new Error(`Lost the Kafka stream while reading ${topic}`);
+  } finally {
+    await consumer.close(true);
+  }
+}
+
 export function connectAdmin(brokers: string[]) {
   const admin = new Admin({ clientId: "rewind-admin", bootstrapBrokers: brokers });
   return {
     /** One partition each, so every topic has a single, repeatable order. */
-    async createTopics(topics: readonly Topic[]): Promise<void> {
+    async createTopics(topics: readonly string[]): Promise<void> {
       await admin.createTopics({ topics: [...topics], partitions: 1, replicas: 1 });
     },
 

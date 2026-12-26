@@ -42,7 +42,7 @@ console.log(
 for (const problem of problems) console.error(`PROBLEM: ${problem}`);
 console.log(problems.length === 0 ? "\nPASS: as expected" : "\nFAIL");
 console.log("Kafka and PostgreSQL are still running. Remove them with: npm run demo:down");
-process.exit(problems.length === 0 ? 0 : 1);
+process.exitCode = problems.length === 0 ? 0 : 1;
 
 function wholeNumber(name: string, text: string): number {
   if (!/^\d+$/.test(text)) throw new Error(`--${name} must be a whole number`);

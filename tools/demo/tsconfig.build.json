@@ -1,6 +1,34 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "composite": true, "rootDir": "src", "outDir": "dist", "types": ["node"] },
-  "include": ["src"],
-  "references": [{ "path": "../../packages/contracts/tsconfig.build.json" }, { "path": "../../packages/sdk/tsconfig.build.json" }, { "path": "../../tools/traffic-generator/tsconfig.build.json" }]
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/contracts/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/sdk/tsconfig.build.json"
+    },
+    {
+      "path": "../../tools/traffic-generator/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/recordings/tsconfig.build.json"
+    },
+    {
+      "path": "../../apps/recorder/tsconfig.build.json"
+    },
+    {
+      "path": "../../apps/replayer/tsconfig.build.json"
+    }
+  ]
 }

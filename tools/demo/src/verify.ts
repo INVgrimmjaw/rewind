@@ -1,5 +1,5 @@
-import { createServer, type AddressInfo } from "node:net";
 import { runDemo } from "./run.js";
+import { freePorts } from "./stack.js";
 
 // The milestone 2 check: the same seed, 10 times with the duplicate payment
 // and 10 times without, each from empty containers. Separate Compose projects
@@ -19,10 +19,9 @@ async function worker(id: number): Promise<void> {
   for (let job = jobs.shift(); job; job = jobs.shift()) {
     const label = `duplicate ${job.duplicate ? "on " : "off"} run ${String(job.run).padStart(2)}`;
     try {
-      const [kafkaPort, postgresPort] = await freePorts();
       const { negative, problems } = await runDemo(
         { ...plan, duplicate: job.duplicate },
-        { project: `rewind-verify-${id}`, kafkaPort, postgresPort },
+        { project: `rewind-verify-${id}`, ...(await freePorts()) },
       );
       if (problems.length === 0) passed[`${job.duplicate}`]++;
       console.log(
@@ -40,17 +39,4 @@ await Promise.all(Array.from({ length: PARALLEL }, (_, i) => worker(i + 1)));
 console.log(`\nDuplicate on:  ${passed.true}/${RUNS} went negative for the expected SKU only`);
 console.log(`Duplicate off: ${passed.false}/${RUNS} never went negative`);
 console.log(`Took ${Math.round((performance.now() - started) / 1000)} s`);
-process.exit(passed.true === RUNS && passed.false === RUNS ? 0 : 1);
-
-/** Two ports that are free right now, held together so that they differ. */
-async function freePorts(): Promise<[number, number]> {
-  const open = () =>
-    new Promise<ReturnType<typeof createServer>>((resolve, reject) => {
-      const server = createServer().once("error", reject);
-      server.listen(0, "127.0.0.1", () => resolve(server));
-    });
-  const servers = [await open(), await open()];
-  const ports = servers.map((server) => (server.address() as AddressInfo).port);
-  await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))));
-  return ports as [number, number];
-}
+process.exitCode = passed.true === RUNS && passed.false === RUNS ? 0 : 1;

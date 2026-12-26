@@ -2,7 +2,7 @@
   "name": "@rewind/sdk",
   "version": "0.1.0",
   "private": true,
-  "description": "Runs a service's message handlers against Kafka and PostgreSQL. Live mode only.",
+  "description": "Runs a service's message handlers against Kafka and PostgreSQL. Captures deliveries, and replays them.",
   "type": "module",
   "exports": {
     ".": {

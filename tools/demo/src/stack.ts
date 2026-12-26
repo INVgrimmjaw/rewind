@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { createServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -25,8 +26,8 @@ export class Stack {
     this.brokers = [`localhost:${options.kafkaPort}`];
   }
 
-  databaseUrl(role: string): string {
-    return `postgres://${role}:rewind-local@localhost:${this.#options.postgresPort}/shop`;
+  databaseUrl(role: string, database = "shop"): string {
+    return `postgres://${role}:rewind-local@localhost:${this.#options.postgresPort}/${database}`;
   }
 
   /** Deletes this project's containers and data, then starts empty ones. */
@@ -83,4 +84,17 @@ export class Stack {
       },
     );
   }
+}
+
+/** Two ports that are free right now, held together so that they differ. */
+export async function freePorts(): Promise<{ kafkaPort: number; postgresPort: number }> {
+  const open = () =>
+    new Promise<ReturnType<typeof createServer>>((resolve, reject) => {
+      const server = createServer().once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    });
+  const servers = [await open(), await open()];
+  const [kafkaPort, postgresPort] = servers.map((s) => (s.address() as AddressInfo).port);
+  await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))));
+  return { kafkaPort: kafkaPort!, postgresPort: postgresPort! };
 }
