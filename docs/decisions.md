@@ -87,3 +87,43 @@ Each entry is a question I would normally have asked, what I chose, and why. The
 **Why:** both causes were found in the broker's logs. Kafka 4.1.1 fails when the system clock steps back, which 4.1.2 corrects. And an overloaded broker was out of service for 8 seconds, which a service should survive. Details are in [the results](milestone-5-results.md#a-bug-in-kafka-that-this-uncovered).
 
 **Undo:** revert the commit "Survive clock steps and short broker outages".
+
+## Milestone 6
+
+### 12. When are 2 workers "clearly faster" than 1?
+
+**Choice:** if every run with 2 workers is faster, from start to end, than every run with 1 worker, on the longest search: all 5,088 messages. I wrote this rule down before measuring that search.
+
+**Why:** you asked for real numbers, and the first ones were unclear. On the 86-message recording 2 workers replay faster, but starting a worker takes about 10 seconds, which is most of such a short search. All numbers are in [the results](milestone-6-results.md), including those.
+
+**Undo:** untick the box in the README.
+
+### 13. How is a job that was handed back recorded?
+
+**Choice:** an attempt can now end as `returned`, next to `finished` and `cancelled`.
+
+**Why:** without it, a job that was handed back would look the same as one whose worker died, and the check could not tell whether a deleted pod really interrupted a replay.
+
+### 14. Why does RabbitMQ's health check only look at its port?
+
+**Choice:** the port, and not RabbitMQ's own command as the plan said.
+
+**Why:** that command starts a second Erlang machine every few seconds, inside the memory limit of the first. The port opens last, so it shows that RabbitMQ is ready.
+
+### 15. Which containers have no health check?
+
+**Choice:** the three demo services, the Job that sends the demo's orders, and the short steps that wait for the databases.
+
+**Why:** the demo services have no port to ask, and exit by themselves when they lose Kafka or their database. A check that can never fail would only look like one. Everything that belongs to Rewind has one.
+
+### 16. Is there one switch for Kafka and one for the demo shop?
+
+**Choice:** one for both, `demo.enabled`, off by default.
+
+**Why:** nothing else in the cluster uses Kafka, and the shop does not work without it.
+
+### 17. How long do idle workers stay in the comparison?
+
+**Choice:** 15 seconds instead of the chart's 60, only while comparing 1 and 2 workers.
+
+**Why:** every search has to start without workers, and 12 of them would each wait a minute. It changes nothing within a search. That workers stop after 60 seconds is checked separately.
