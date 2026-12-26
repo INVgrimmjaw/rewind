@@ -56,6 +56,8 @@ const app = await WebApp.open(values.browser);
 const workers = new WorkerWatch();
 workers.start();
 let limit = 2;
+/** What the search of deletePods is compared with. */
+let smallBaseline: Search | undefined;
 try {
   await part("From zero workers to a result", fromZero);
   if (!values.smoke) {
@@ -132,8 +134,6 @@ async function compare(): Promise<void> {
   }
   smallBaseline = baselines.get(small);
 }
-let smallBaseline: Search | undefined;
-
 async function deletePods(): Promise<void> {
   await setWorkers(2, IDLE_SECONDS);
   const id = await app.startSearch(small, { everything: true, reuse: false });

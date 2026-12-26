@@ -51,18 +51,22 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
   signal?.addEventListener("abort", stop, { once: true });
 
   let idle: NodeJS.Timeout | undefined;
+  let busy = false; // One job at a time.
   const rest = () => {
-    if (idleMs !== undefined) idle = setTimeout(stop, idleMs);
+    clearTimeout(idle);
+    if (idleMs !== undefined && !busy) idle = setTimeout(stop, idleMs);
   };
   const consumer = await queue.consume(QUEUES.jobs, 1, async (body) => {
+    busy = true;
     clearTimeout(idle);
     try {
       return await handle(body);
     } finally {
+      busy = false;
       rest();
     }
   });
-  rest();
+  rest(); // The first job may have arrived before this.
   console.log(`worker ${options.name} ready`);
   try {
     await Promise.race([stopped, queue.failed]);

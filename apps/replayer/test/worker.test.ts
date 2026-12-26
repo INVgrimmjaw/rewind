@@ -142,7 +142,7 @@ describe("a worker that has to stop", () => {
 });
 
 describe("runWorker", () => {
-  function start(options: Partial<WorkerOptions>) {
+  function start(options: Partial<WorkerOptions>, { jobWhileStarting = false } = {}) {
     const decisions: Decision[] = [];
     let handler!: (body: unknown) => Promise<Decision>;
     let handling: Promise<void> = Promise.resolve();
@@ -154,6 +154,8 @@ describe("runWorker", () => {
         publish: async () => {},
         consume: async (_queue, _prefetch, handle) => {
           handler = handle;
+          if (jobWhileStarting) void deliver();
+          await sleep(1);
           return {
             stop: async () => {
               onStop();
@@ -205,6 +207,36 @@ describe("runWorker", () => {
     }
     await worker.done;
     expect(worker.decisions).toHaveLength(4);
+  });
+
+  it("does not stop during a job that arrived while it started", async () => {
+    let jobEnded = false;
+    const worker = start(
+      {
+        idleMs: 30,
+        replay: async () => {
+          await sleep(120);
+          jobEnded = true;
+          return outcome;
+        },
+      },
+      { jobWhileStarting: true },
+    );
+    let stoppedDuringJob = false;
+    worker.onStop(() => (stoppedDuringJob = !jobEnded));
+    await worker.done;
+    expect(stoppedDuringJob).toBe(false);
+  });
+
+  it("counts from the last job, also after one that arrived while it started", async () => {
+    const worker = start({ idleMs: 100 }, { jobWhileStarting: true });
+    for (let i = 0; i < 4; i++) {
+      await sleep(50);
+      expect(worker.ended()).toBe(false);
+      await worker.deliver();
+    }
+    await worker.done;
+    expect(worker.decisions).toHaveLength(5);
   });
 
   it("finishes a job that arrives while it stops", async () => {
