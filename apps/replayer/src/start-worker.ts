@@ -21,6 +21,7 @@ export async function startWorker(overrides: Pick<WorkerOptions, "replay"> = {})
       build,
       storage: anyReader(process.env.STORAGE_URL),
       databaseUrls: env("REPLAY_DATABASE_URLS").split(","),
+      launcherUrl: process.env.SERVICE_LAUNCHER_URL,
       name: hostname(),
       ...overrides,
     });

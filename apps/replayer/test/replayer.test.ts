@@ -1,7 +1,11 @@
+import { once } from "node:events";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { parseCapturedDelivery } from "@rewind/contracts";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { defaultTimeoutMs, drive } from "../src/drive.js";
+import { createLauncher, startRemote } from "../src/launcher.js";
 import { replayDeliveries, selectSeqs } from "../src/replay.js";
 
 const entry = fileURLToPath(new URL("fixtures/service.mjs", import.meta.url));
@@ -20,14 +24,35 @@ const delivery = (seq: number, sku = "A") =>
     payload: { sku, qty: 1 },
   });
 
-describe("drive", () => {
-  const run = (
+async function launch(entryOf?: (service: string) => string) {
+  const server = createLauncher(entryOf);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+const close = (server: Server) => {
+  server.close();
+  server.closeAllConnections();
+};
+
+describe.each(["directly", "through a launcher"])("drive, with the service started %s", (how) => {
+  // A launcher runs one service at a time, so each replay gets its own.
+  const launchers: Server[] = [];
+  afterAll(() => launchers.forEach(close));
+
+  const run = async (
     deliveries: ReturnType<typeof delivery>[],
     { violationAfter = Infinity, timeoutMs = 10_000, databaseUrl = "unused" } = {},
   ) => {
     let checks = 0;
+    const { server, url } = await launch(() => entry);
+    launchers.push(server);
     return drive({
-      entry,
+      entry: how === "directly" ? entry : "must not be used",
+      ...(how !== "directly" && {
+        start: (database: string) => startRemote(url, "inventory", database),
+      }),
       databaseUrl,
       deliveries,
       findViolation: async () => (++checks >= violationAfter ? "broken" : undefined),
@@ -67,6 +92,60 @@ describe("drive", () => {
     ]);
     expect(a.publishedDigest).toBe(b.publishedDigest);
     expect(a.publishedDigest).not.toBe(c.publishedDigest);
+  });
+});
+
+describe("the launcher", () => {
+  const start = async () => {
+    const launcher = await launch(() => entry);
+    return { ...launcher, service: await startRemote(launcher.url, "inventory", "unused") };
+  };
+  const answers = async (port: number) =>
+    fetch(`http://127.0.0.1:${port}`, { method: "POST", body: JSON.stringify(delivery(1)) }).then(
+      ({ ok }) => ok,
+      () => false,
+    );
+
+  it("stops the service", async () => {
+    const { server, service } = await start();
+    expect(await answers(service.port)).toBe(true);
+    await service.stop();
+    expect(await answers(service.port)).toBe(false);
+    close(server);
+  });
+
+  it("stops a service that its replayer left behind, before starting another", async () => {
+    const { server, url, service } = await start();
+    const next = await startRemote(url, "inventory", "unused");
+    expect(await answers(service.port)).toBe(false);
+    expect(await answers(next.port)).toBe(true);
+    await next.stop();
+    close(server);
+  });
+
+  it("gives no verdict when it was restarted and lost the service", async () => {
+    const { server, url } = await launch(() => entry);
+    const replay = drive({
+      entry,
+      databaseUrl: "unused",
+      deliveries: [delivery(1, "exit")],
+      findViolation: async () => undefined,
+      timeoutMs: 10_000,
+      start: async (database) => {
+        const service = await startRemote(url, "inventory", database);
+        await startRemote(url, "inventory", database).then((other) => other.stop());
+        return service;
+      },
+    });
+    await expect(replay).rejects.toThrow("No service was started");
+    close(server);
+  });
+
+  it("starts only services, by name", async () => {
+    const { server, url } = await launch();
+    for (const name of ["../../tools/demo", "", "a/b"])
+      await expect(startRemote(url, name, "unused")).rejects.toThrow("Not the name of a service");
+    close(server);
   });
 });
 

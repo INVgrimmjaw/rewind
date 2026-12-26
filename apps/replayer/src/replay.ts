@@ -1,8 +1,9 @@
-import { fileURLToPath } from "node:url";
 import type { CapturedDelivery, State, Violation } from "@rewind/contracts";
 import { ReplayDatabase } from "./database.js";
 import { defaultTimeoutMs, drive, type ReplayResult } from "./drive.js";
 import { invariants } from "./invariants.js";
+import { startRemote } from "./launcher.js";
+import { entryOf } from "./service-process.js";
 
 export interface ReplayOptions {
   deliveries: readonly CapturedDelivery[];
@@ -18,6 +19,8 @@ export interface ReplayOptions {
   expected?: string | undefined;
   /** Also return the state after each message. Needs `expected`. */
   withStates?: boolean;
+  /** Where to start the service, if not on this machine. See launcher.ts. */
+  launcherUrl?: string | undefined;
   /** Stops the replay, which then rejects with the signal's reason. */
   signal?: AbortSignal;
 }
@@ -48,8 +51,8 @@ export async function replayIn(
   database: ReplayDatabase,
   options: Omit<ReplayOptions, "databaseUrl">,
 ): Promise<CheckedReplay> {
-  const { deliveries, expected, signal } = options;
-  const { invariant, entry } = prepare(options);
+  const { deliveries, expected, launcherUrl, signal } = options;
+  const { invariant, service } = prepare(options);
   const states: State[] = [];
   let violation: Violation | undefined;
   let other: { seq: number; description: string } | undefined;
@@ -57,7 +60,10 @@ export async function replayIn(
   await database.reset();
   let handled = 0;
   const driven = await drive({
-    entry,
+    entry: entryOf(service),
+    ...(launcherUrl && {
+      start: (databaseUrl: string) => startRemote(launcherUrl, service, databaseUrl),
+    }),
     databaseUrl: database.url,
     deliveries,
     timeoutMs: options.timeoutMs ?? defaultTimeoutMs(deliveries.length),
@@ -95,11 +101,7 @@ function prepare(options: Pick<ReplayOptions, "deliveries" | "invariant">) {
     throw new Error(`Unknown invariant ${name}. Known: ${Object.keys(invariants).join(", ")}`);
   const service = deliveries[0]?.service;
   if (!service) throw new Error("There are no messages to replay");
-  // The image has bundled services, see image.ts. They are not used elsewhere,
-  // where a bundle could be older than the code.
-  const file = process.env.REWIND_BUNDLED ? "dist/replay/index.js" : "dist/index.js";
-  const entry = new URL(`../../../services/${service}/${file}`, import.meta.url);
-  return { invariant, entry: fileURLToPath(entry) };
+  return { invariant, service };
 }
 
 /** Keeps the chosen deliveries, always in recorded order. */

@@ -20,6 +20,8 @@ export interface WorkerOptions {
   storage: RecordingReader;
   /** The worker claims one of these throwaway databases and keeps it. */
   databaseUrls: readonly string[];
+  /** Where to start the service, if not in this container. See launcher.ts. */
+  launcherUrl?: string | undefined;
   /** Identifies this worker in the results. */
   name: string;
   /** The code in this image. See `buildHash`. */
@@ -49,6 +51,7 @@ export function createJobHandler({
   state,
   storage,
   databaseUrls,
+  launcherUrl,
   name,
   build,
   cancelCheckMs = 1_000,
@@ -73,6 +76,7 @@ export function createJobHandler({
       invariant: job.invariant,
       timeoutMs: job.timeoutMs,
       withStates: job.withStates,
+      launcherUrl,
       signal,
       ...(job.expected !== null && { expected: job.expected }),
     });
