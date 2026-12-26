@@ -312,22 +312,20 @@ function checkLimit(): void {
   check(`there were never more than ${limit} worker(s)`, most <= limit, `at most ${most}`);
 }
 
-/** Deletes the pod of a worker during a replay. Returns the job that it gave back. */
+/** Deletes the pod of a worker during a replay, and returns what it gave back. */
 async function interruptWorker(sessionId: string): Promise<string | undefined> {
   for (let tries = 0; tries < 5; tries++) {
-    const attempt = await until("a running replay", 120, async () =>
+    const { worker } = await until("a running replay", 120, async () =>
       (await readSearch(sessionId)).attempts.findLast(
         ({ ending, worker }) => ending === null && workers.active.includes(worker),
       ),
     );
-    const { jobId, worker, startedAt } = attempt;
     await kubectl(["delete", "pod", worker, "-n", SANDBOX_NAMESPACE, "--wait=false"]);
-    const ending = await until("the worker to give up its job", 40, async () => {
-      const { attempts } = await readSearch(sessionId);
-      return attempts.find((a) => a.jobId === jobId && a.startedAt === startedAt)?.ending ?? undefined;
-    });
-    // Otherwise the replay ended just before.
-    if (ending === "returned") return `${worker} gave back ${jobId}`;
+    await until("the worker to stop", 40, () => !workers.active.includes(worker));
+    const { attempts } = await readSearch(sessionId);
+    const returned = attempts.find((a) => a.worker === worker && a.ending === "returned");
+    // Otherwise it was between two replays.
+    if (returned) return `${worker} gave back ${returned.jobId}`;
   }
   return undefined;
 }

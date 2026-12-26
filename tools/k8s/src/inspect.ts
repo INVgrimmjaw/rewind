@@ -1,9 +1,10 @@
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { APP_NAMESPACE, kubectl, SANDBOX_NAMESPACE, startKubectl } from "./cluster.js";
 
 /** Follows the workers, to know how many there were at any moment. */
 export class WorkerWatch {
-  readonly #active = new Map<string, number>();
+  readonly #active = new Set<string>();
   #child: ReturnType<typeof startKubectl> | undefined;
   #stopped = false;
   #most = 0;
@@ -12,12 +13,11 @@ export class WorkerWatch {
     this.#child = startKubectl([
       "get", "pods", "-n", SANDBOX_NAMESPACE, "--watch", "--output-watch-events", "-o", "json",
     ]);
-    let text = "";
-    this.#child.stdout!.on("data", (chunk) => {
-      const events = (text += chunk).split("\n}\n"); // Each event ends with a brace of its own.
-      text = events.pop()!;
-      for (const event of events) this.#handle(JSON.parse(`${event}\n}`));
-    });
+    this.#active.clear(); // The watch begins with all pods that exist.
+    // One event on each line, unlike kubectl's other JSON.
+    createInterface({ input: this.#child.stdout }).on("line", (line) =>
+      this.handle(JSON.parse(line)),
+    );
     this.#child.on("close", () => {
       if (!this.#stopped) setTimeout(() => this.#stopped || this.start(), 500);
     });
@@ -30,7 +30,7 @@ export class WorkerWatch {
 
   /** Pods that wait to start, run, or are being removed. */
   get active(): string[] {
-    return [...this.#active.keys()];
+    return [...this.#active];
   }
 
   /** The most workers at one time since this was last asked. */
@@ -40,14 +40,14 @@ export class WorkerWatch {
     return most;
   }
 
-  #handle(event: {
+  handle(event: {
     type: string;
     object: { metadata: { name: string }; status: { phase: string } };
   }): void {
     const { name } = event.object.metadata;
     const ended = ["Succeeded", "Failed"].includes(event.object.status.phase);
     if (event.type === "DELETED" || ended) this.#active.delete(name);
-    else if (!this.#active.has(name)) this.#active.set(name, Date.now());
+    else this.#active.add(name);
     this.#most = Math.max(this.#most, this.#active.size);
   }
 }
