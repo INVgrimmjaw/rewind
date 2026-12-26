@@ -58,7 +58,8 @@ export type Message<T extends EventType = EventType> = {
   };
 }[T];
 
-const eventType = z.enum(Object.keys(payloads) as [EventType, ...EventType[]]);
+export const EVENT_TYPES = Object.keys(payloads) as [EventType, ...EventType[]];
+const eventType = z.enum(EVENT_TYPES);
 
 const envelope = z.strictObject({
   messageId: id,

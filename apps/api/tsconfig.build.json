@@ -1,0 +1,31 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/contracts/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/queue/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/recordings/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/store/tsconfig.build.json"
+    },
+    {
+      "path": "../../apps/replayer/tsconfig.build.json"
+    }
+  ]
+}

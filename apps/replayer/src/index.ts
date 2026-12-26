@@ -1,6 +1,7 @@
 export { buildHash } from "./build.js";
 export { defaultTimeoutMs, type ReplayResult, type Verdict } from "./drive.js";
 export { buildImage } from "./image.js";
+export { invariants } from "./invariants.js";
 export {
   replayDeliveries,
   selectSeqs,

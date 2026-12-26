@@ -1,0 +1,32 @@
+{
+  "name": "@rewind/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "REST API and live progress for the web app.",
+  "type": "module",
+  "exports": {
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@rewind/contracts": "0.1.0",
+    "@rewind/queue": "0.1.0",
+    "@rewind/recordings": "0.1.0",
+    "@rewind/replayer": "0.1.0",
+    "@rewind/store": "0.1.0",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6"
+  }
+}

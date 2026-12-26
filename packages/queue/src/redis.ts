@@ -33,7 +33,11 @@ export interface SharedState {
   /** Waits until the lock is free. */
   lock(sessionId: string): Promise<Lock>;
   publishProgress(sessionId: string, progress: object): Promise<void>;
-  watchProgress(sessionId: string, onProgress: (progress: unknown) => void): Promise<void>;
+  /** Returns a function that stops watching. */
+  watchProgress(
+    sessionId: string,
+    onProgress: (progress: unknown) => void,
+  ): Promise<() => void>;
   close(): void;
 }
 
@@ -49,6 +53,7 @@ export async function connectRedis(url: string): Promise<SharedState> {
   redis.on("error", () => {}); // It reconnects by itself.
   await redis.connect();
   let subscriber: Redis | undefined;
+  const watchers = new Map<string, Set<(progress: unknown) => void>>();
   const orElse = <T>(fallback: T, reply: Promise<T>) => reply.catch(() => fallback);
 
   return {
@@ -72,10 +77,26 @@ export async function connectRedis(url: string): Promise<SharedState> {
       await orElse(0, redis.publish(keys.progress(sessionId), JSON.stringify(progress)));
     },
     async watchProgress(sessionId, onProgress) {
-      subscriber = redis.duplicate({ enableOfflineQueue: true, commandTimeout: 10_000 });
-      subscriber.on("error", () => {});
-      subscriber.on("message", (_, text) => onProgress(JSON.parse(text)));
-      await subscriber.subscribe(keys.progress(sessionId));
+      if (!subscriber) {
+        // A connection that subscribes can do nothing else. After a break it
+        // reconnects and subscribes again by itself.
+        subscriber = redis.duplicate({ enableOfflineQueue: true, commandTimeout: 10_000 });
+        subscriber.on("error", () => {});
+        subscriber.on("message", (channel, text) => {
+          for (const watcher of watchers.get(channel) ?? []) watcher(JSON.parse(text));
+        });
+      }
+      const channel = keys.progress(sessionId);
+      const others = watchers.get(channel);
+      watchers.set(channel, new Set([...(others ?? []), onProgress]));
+      if (!others) await subscriber.subscribe(channel);
+      return () => {
+        const left = watchers.get(channel);
+        left?.delete(onProgress);
+        if (left?.size !== 0) return;
+        watchers.delete(channel);
+        subscriber?.unsubscribe(channel).catch(() => {});
+      };
     },
     close() {
       redis.disconnect();
