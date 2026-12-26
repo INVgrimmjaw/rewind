@@ -5,8 +5,20 @@ name: rewind
 services:
   kafka:
     image: apache/kafka-native:4.1.2
-    # This image sometimes crashes in its first second, before Kafka runs.
-    restart: on-failure:3
+    # This image sometimes crashes in its first second, before Kafka runs, so it
+    # gets 3 tries. Not a restart policy: while Docker restarts a container it calls
+    # it unhealthy, and "up --wait" gives up.
+    command:
+      - bash
+      - -c
+      - |
+        for try in 1 2 3; do
+          /etc/kafka/docker/run & kafka=$$!
+          trap 'kill $$kafka; wait $$kafka; exit' TERM INT
+          wait $$kafka && exit
+          echo "Kafka crashed, try $$try of 3"
+        done
+        exit 1
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller

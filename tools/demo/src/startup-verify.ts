@@ -10,10 +10,11 @@ import pg from "pg";
 import { findFreePorts, Stack } from "./stack.js";
 
 // Two things that go wrong only sometimes, while everything starts. Both made
-// other checks fail about one time in five, so this makes them happen often.
+// other checks fail about one time in four, so this makes them happen often.
 
 const WORKERS = 4;
 const ROUNDS = 2000;
+const STARTS = 10;
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout;
 const failures: string[] = [];
 
@@ -91,14 +92,16 @@ async function databases(): Promise<void> {
 /** Kafka's native image sometimes crashes as it starts. The demo shop must still start. */
 async function kafka(): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), "rewind-"));
+  const crash = join(directory, "crash.sh");
   const override = join(directory, "crash.yaml");
-  // Fails the first time that the container starts, and is the real thing after that.
+  // Bash runs this before the image's own script, which then fails the first time.
+  await writeFile(
+    crash,
+    `if [ "$0" = /etc/kafka/docker/run ] && [ ! -e /tmp/crashed ]; then touch /tmp/crashed; sleep 1; exit 1; fi\n`,
+  );
   await writeFile(
     override,
-    `services:
-  kafka:
-    command: ["sh", "-c", "[ -e /tmp/crashed ] || { touch /tmp/crashed; exit 1; }; exec /etc/kafka/docker/run"]
-`,
+    `services: { kafka: { environment: { BASH_ENV: /crash.sh }, volumes: ["${crash}:/crash.sh:ro"] } }\n`,
   );
   const [kafkaPort, postgresPort] = await findFreePorts(2);
   const stack = new Stack({
@@ -107,12 +110,20 @@ async function kafka(): Promise<void> {
     postgresPort: postgresPort!,
     override,
   });
+  const results: string[] = [];
   try {
-    const error = await stack.reset().then(
-      () => undefined,
-      (error: unknown) => String(error),
+    for (let start = 0; start < STARTS; start++)
+      results.push(
+        await stack.reset().then(
+          (crashes) => (crashes > 0 ? "started" : "Kafka did not crash, so this shows nothing"),
+          (error: unknown) => String(error),
+        ),
+      );
+    check(
+      `the demo shop started ${STARTS} times although Kafka crashed each time`,
+      results.every((result) => result === "started"),
+      results.filter((result) => result !== "started").join("\n"),
     );
-    check("the demo shop starts although Kafka crashed once", error === undefined, error);
   } finally {
     await stack.remove();
     await rm(directory, { recursive: true });

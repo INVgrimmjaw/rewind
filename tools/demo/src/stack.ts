@@ -32,8 +32,11 @@ export class Stack {
     return `postgres://${role}:rewind-local@localhost:${this.#options.postgresPort}/${database}`;
   }
 
-  /** Deletes this project's containers and data, then starts empty ones. */
-  async reset(): Promise<void> {
+  /**
+   * Deletes this project's containers and data, then starts empty ones. Returns
+   * how often Kafka crashed before it ran.
+   */
+  async reset(): Promise<number> {
     await this.remove();
     try {
       await this.#compose("up", "--detach", "--wait");
@@ -42,10 +45,9 @@ export class Stack {
       const logs = await this.#compose("logs", "--no-color", "--tail", "60", "kafka", "postgres");
       throw new Error(`The containers did not start: ${error}\n${logs}`);
     }
-    const id = (await this.#compose("ps", "--quiet", "kafka")).trim();
-    const { stdout } = await run("docker", ["inspect", "--format", "{{.RestartCount}}", id]);
-    if (Number(stdout) > 0)
-      console.log(`Kafka crashed as it started, and Docker started it again (${stdout.trim()} times)`);
+    const crashes = (await this.#compose("logs", "--no-color", "kafka")).split("Kafka crashed").length - 1;
+    if (crashes > 0) console.log(`Kafka crashed as it started, and was started again (${crashes} times)`);
+    return crashes;
   }
 
   async remove(): Promise<void> {
