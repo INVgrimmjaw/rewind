@@ -12,6 +12,7 @@ const job = {
   invariant: "stock-not-negative",
   expected: "sku:A",
   timeoutMs: 30_000,
+  withStates: false,
 };
 const attempt = { jobId: "ses_1.3.0", sessionId: "ses_1", attemptId: "a", worker: "w" };
 const outcome = { verdict: "PASS", handled: 2, timedOut: false, durationMs: 10 };

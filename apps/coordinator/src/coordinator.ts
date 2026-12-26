@@ -33,6 +33,7 @@ export interface CoordinatorOptions {
 /** Sent while a session runs. PostgreSQL has everything these say. */
 export type Progress =
   | { type: "status"; status: Status }
+  | { type: "remaining"; messages: number }
   | { type: "verdict"; phase: string; round: number; messages: number; verdict: string };
 
 const CHECK_UP_MS = 5_000;
@@ -173,13 +174,17 @@ export async function runCoordinator(options: CoordinatorOptions): Promise<never
           await store.setStatus(sessionId, status);
           report({ type: "status", status });
         },
+        onRemaining: async (seqs, violation) => {
+          await store.setRemaining(sessionId, seqs, violation);
+          report({ type: "remaining", messages: seqs.length });
+        },
       });
       cancelled.signal.throwIfAborted();
       await lock.held();
       if (result.status !== "DONE") return await end(result.status, result);
-      const { seqs, violation, notes } = result;
+      const { seqs, violation, states, notes } = result;
       const messages = deliveries.filter(({ seq }) => seqs.includes(seq));
-      await end("DONE", { result: { violation, notes, messages } });
+      await end("DONE", { result: { violation, notes, messages, states } });
     } catch (error) {
       if (error instanceof UserCancelled) await end("CANCELLED", { reason: error.message });
       else if (error instanceof SessionError) await end("ERROR", { reason: error.message });

@@ -26,8 +26,14 @@ const job = z.strictObject({
   /** Only this violation counts as `FAIL`. Null accepts the first one found. */
   expected: id.nullable(),
   timeoutMs: z.int().positive(),
+  /** Also report the state after each message. Meant for short candidates. */
+  withStates: z.boolean(),
 });
 export type Job = z.infer<typeof job>;
+
+/** What the invariant looks at, such as a SKU's stock. Null if it does not exist. */
+const state = z.record(z.string(), z.number()).nullable();
+export type State = z.infer<typeof state>;
 
 const outcome = z.strictObject({
   verdict,
@@ -38,6 +44,8 @@ const outcome = z.strictObject({
   handled: z.int().nonnegative(),
   timedOut: z.boolean(),
   durationMs: z.number().nonnegative(),
+  /** One for each handled message, if the job asked for them. */
+  states: z.array(state).optional(),
 });
 export type JobOutcome = z.infer<typeof outcome>;
 

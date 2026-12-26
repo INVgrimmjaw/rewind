@@ -30,6 +30,7 @@ it("confirms, shortens, slices, shrinks and verifies", async () => {
     status: "DONE",
     seqs: needed,
     violation: { key: "sku:A", description: "onHand of A is -1" },
+    states: [],
     notes: [],
   });
   expect(statuses).toEqual(["CONFIRMING", "SHRINKING", "VERIFYING"]);
@@ -123,4 +124,27 @@ it("says so when candidates could not be replayed", async () => {
   );
   expect(result).toMatchObject({ status: "DONE", seqs: needed });
   expect((result as { notes: string[] }).notes[0]).toContain("1 candidate could not be replayed");
+});
+
+it("reports the messages that are left, and the states of the result", async () => {
+  const remaining: number[][] = [];
+  const states = [{ onHand: 1 }, { onHand: 1 }, { onHand: 0 }, { onHand: -1 }];
+  const result = await shrink({
+    recording: recordingOf(30, needed),
+    slice: false,
+    replay: async (candidate) => ({
+      ...fails(candidate),
+      ...(candidate.phase === "verify" && { states }),
+      infrastructure: false,
+    }),
+    onRemaining: async (seqs, violation) => {
+      expect(violation.key).toBe("sku:A");
+      remaining.push(seqs);
+    },
+  });
+  expect(result).toMatchObject({ status: "DONE", states });
+  expect(remaining.slice(0, 2).map((seqs) => seqs.length)).toEqual([30, 22]);
+  expect(remaining.at(-1)).toEqual(needed);
+  for (const [i, seqs] of remaining.entries())
+    if (i > 0) expect(seqs.length).toBeLessThan(remaining[i - 1]!.length);
 });

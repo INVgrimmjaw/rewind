@@ -39,11 +39,13 @@ export function ddmin<T>(items: readonly T[], test: TestFn<T>): Promise<T[]> {
 
 /**
  * The same search, for tests that need to know their position or when to stop.
- * Whatever a test does after its signal has aborted is ignored.
+ * Whatever a test does after its signal has aborted is ignored. `onReduced` is
+ * told each smaller list that the search settles on, and is waited for.
  */
 export async function cancellableDdmin<T>(
   items: readonly T[],
   test: CancellableTestFn<T>,
+  onReduced: (remaining: readonly T[]) => void | Promise<void> = () => {},
 ): Promise<T[]> {
   let current = [...items];
   let n = 2;
@@ -54,6 +56,7 @@ export async function cancellableDdmin<T>(
     const failingChunk = await firstFailing(chunks, ++round, test);
     if (failingChunk) {
       current = failingChunk;
+      await onReduced(current);
       n = 2;
       continue;
     }
@@ -64,6 +67,7 @@ export async function cancellableDdmin<T>(
       const failingComplement = await firstFailing(complements, ++round, test);
       if (failingComplement) {
         current = failingComplement;
+        await onReduced(current);
         n -= 1;
         continue;
       }

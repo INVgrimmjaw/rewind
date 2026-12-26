@@ -105,10 +105,10 @@ async function watch(sessionId: string): Promise<void> {
     let fewest = Infinity;
     await state.watchProgress(sessionId, (message) => {
       const progress = message as Progress;
-      if (progress.type !== "verdict" || progress.verdict !== "FAIL") return;
-      if (progress.messages >= fewest) return;
+      // A resumed search passes through earlier states again.
+      if (progress.type !== "remaining" || progress.messages >= fewest) return;
       fewest = progress.messages;
-      console.log(`  ${fewest} messages still fail`);
+      console.log(`  ${fewest} messages left`);
     });
 
     let shown: Status | undefined;

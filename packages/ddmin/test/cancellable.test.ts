@@ -104,3 +104,22 @@ describe("signals", () => {
     expect(aborted()).toEqual([true, true, true, true]);
   });
 });
+
+it("reports each smaller list, and waits before it goes on", async () => {
+  const events: string[] = [];
+  const result = await cancellableDdmin(
+    range(4),
+    async (candidate) => {
+      events.push(`test ${candidate}`);
+      return candidate.includes(1) && candidate.includes(2) ? "FAIL" : "PASS";
+    },
+    async (remaining) => {
+      await settle();
+      events.push(`left ${remaining}`);
+    },
+  );
+  expect(result).toEqual([1, 2]);
+  expect(events.filter((event) => event.startsWith("left"))).toEqual(["left 1,2,3", "left 1,2"]);
+  const reported = events.indexOf("left 1,2,3");
+  expect(events.slice(reported + 1).every((event) => !event.includes("0"))).toBe(true);
+});

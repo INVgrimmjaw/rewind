@@ -109,6 +109,7 @@ export class JobRunner {
       invariant: this.#options.invariant,
       expected: candidate.expected,
       timeoutMs: defaultTimeoutMs(seqs.length),
+      withStates: phase === "verify",
     };
     const answer = Promise.withResolvers<Outcome>();
     answer.promise.catch(() => {}); // It may be cancelled before it is awaited.

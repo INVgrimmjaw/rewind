@@ -29,12 +29,14 @@ export function summarise(
   const lines: string[] = [];
   if (reason) lines.push(reason);
   if (result) {
-    const { violation, messages, notes } = result;
+    const { violation, messages, states, notes } = result;
     lines.push(`${messages.length} messages, in this order, lead to: ${violation.description}`, "");
-    for (const { seq, type, messageId, entities } of messages)
+    for (const [i, { seq, type, messageId, entities }] of messages.entries()) {
+      const after = Object.entries(states[i] ?? {}).map(([name, value]) => `${name} ${value}`);
       lines.push(
-        `  seq ${String(seq).padStart(6)}  ${type.padEnd(20)} ${messageId}  ${entities.join(" ")}`,
+        `  seq ${String(seq).padStart(6)}  ${type.padEnd(20)} ${messageId}  ${entities.join(" ")}  -> ${after.join(", ")}`,
       );
+    }
     lines.push("", ...notes.map((note) => `Note: ${note}`));
   }
   const n = countsOf(replays, attempts);

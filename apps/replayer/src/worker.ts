@@ -72,6 +72,7 @@ export function createJobHandler({
       deliveries: selectSeqs(recording.deliveries, job.seqs),
       invariant: job.invariant,
       timeoutMs: job.timeoutMs,
+      withStates: job.withStates,
       signal,
       ...(job.expected !== null && { expected: job.expected }),
     });

@@ -1,4 +1,4 @@
-import type { JobOutcome, Violation } from "@rewind/contracts";
+import type { JobOutcome, State, Violation } from "@rewind/contracts";
 import { cancellableDdmin } from "@rewind/ddmin";
 import type { Phase } from "@rewind/store";
 
@@ -29,7 +29,14 @@ export interface Item {
 }
 
 export type ShrinkResult =
-  | { status: "DONE"; seqs: number[]; violation: Violation; notes: string[] }
+  | {
+      status: "DONE";
+      seqs: number[];
+      violation: Violation;
+      /** The state after each message of the result. */
+      states: State[];
+      notes: string[];
+    }
   | { status: "NOT_REPRODUCED" | "FLAKY" | "ERROR"; reason: string };
 
 export interface ShrinkOptions {
@@ -38,6 +45,8 @@ export interface ShrinkOptions {
   slice: boolean;
   replay: Replay;
   onStatus?: (status: "CONFIRMING" | "SHRINKING" | "VERIFYING") => Promise<void>;
+  /** Told which messages may still matter: all at first, then ever fewer. */
+  onRemaining?: (seqs: number[], violation: Violation) => Promise<void>;
 }
 
 const REPEATS = 3;
@@ -54,6 +63,7 @@ export async function shrink({
   slice,
   replay,
   onStatus = async () => {},
+  onRemaining = async () => {},
 }: ShrinkOptions): Promise<ShrinkResult> {
   const all = recording.map(({ seq }) => seq);
   const notes: string[] = [];
@@ -76,13 +86,16 @@ export async function shrink({
   const once = (phase: "shorten" | "slice", seqs: number[]) =>
     replay({ phase, round: ROUND[phase], index: 0, seqs, expected, fresh: false });
 
-  await onStatus("SHRINKING");
   let current = all;
+  await onRemaining(current, violation);
+  await onStatus("SHRINKING");
   const shortened = all.filter((seq) => seq <= failedAt);
   if (shortened.length < all.length) {
     const outcome = await once("shorten", shortened);
-    if (outcome.verdict === "FAIL" && outcome.seq === failedAt) current = shortened;
-    else
+    if (outcome.verdict === "FAIL" && outcome.seq === failedAt) {
+      current = shortened;
+      await onRemaining(current, violation);
+    } else
       notes.push(
         `Without the messages after seq ${failedAt} the failure changed (${describe(outcome)}), so the full recording was searched`,
       );
@@ -96,8 +109,10 @@ export async function shrink({
     const sliced = current.filter((seq) => related.has(seq));
     if (sliced.length < current.length) {
       const outcome = await once("slice", sliced);
-      if (outcome.verdict === "FAIL") current = sliced;
-      else
+      if (outcome.verdict === "FAIL") {
+        current = sliced;
+        await onRemaining(current, violation);
+      } else
         notes.push(
           `The messages about ${[...wanted].join(" and ")} alone did not fail (${describe(outcome)}), so all ${current.length} were searched`,
         );
@@ -106,20 +121,24 @@ export async function shrink({
 
   let lastRound = 0;
   let unanswered = 0;
-  const seqs = await cancellableDdmin(current, async (candidate, { round, index, signal }) => {
-    lastRound = round;
-    const outcome = await replay({
-      phase: "shrink",
-      round: ROUND.slice + round,
-      index,
-      seqs: [...candidate],
-      expected,
-      fresh: false,
-      signal,
-    });
-    if (outcome.infrastructure) unanswered++;
-    return outcome.verdict;
-  });
+  const seqs = await cancellableDdmin(
+    current,
+    async (candidate, { round, index, signal }) => {
+      lastRound = round;
+      const outcome = await replay({
+        phase: "shrink",
+        round: ROUND.slice + round,
+        index,
+        seqs: [...candidate],
+        expected,
+        fresh: false,
+        signal,
+      });
+      if (outcome.infrastructure) unanswered++;
+      return outcome.verdict;
+    },
+    (remaining) => onRemaining([...remaining], violation),
+  );
   if (unanswered > 0)
     notes.push(
       `${unanswered} ${unanswered === 1 ? "candidate" : "candidates"} could not be replayed and counted as UNRESOLVED, so the result may not be minimal`,
@@ -135,7 +154,8 @@ export async function shrink({
       reason: `The result, seq ${seqs.join(", ")}, did not fail every time: ${verified.outcomes.map(describe).join("; ")}`,
     };
   // Describes the state after the minimal messages, not after the recording.
-  return { status: "DONE", seqs, violation: verified.outcomes[0]!.violation ?? violation, notes };
+  const { violation: final = violation, states = [] } = verified.outcomes[0]!;
+  return { status: "DONE", seqs, violation: final, states, notes };
 }
 
 /** Replays the same messages several times. "Could not replay" is an error. */

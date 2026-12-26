@@ -1,4 +1,4 @@
-import type { CapturedDelivery, JobOutcome, StartCommand, Violation } from "@rewind/contracts";
+import type { CapturedDelivery, JobOutcome, StartCommand, State, Violation } from "@rewind/contracts";
 import pg from "pg";
 
 /** Where a recording is stored, and what it covers. */
@@ -49,6 +49,8 @@ export const isFinal = (status: Status) => FINAL.includes(status);
 export interface SessionResult {
   violation: Violation;
   messages: CapturedDelivery[];
+  /** The state after each message. */
+  states: State[];
   /** Anything that did not go as planned, for the user. */
   notes: string[];
 }
@@ -58,6 +60,10 @@ export interface Session extends Omit<StartCommand, "type"> {
   cancelRequested: boolean;
   /** The code that this session replays. Null until it starts. */
   build: string | null;
+  /** What the recording was confirmed to break. Null until then. */
+  violation: Violation | null;
+  /** The messages that may still matter. Null until the failure is confirmed. */
+  remaining: number[] | null;
   result: SessionResult | null;
   /** Why the session ended without a result. */
   reason: string | null;
@@ -105,6 +111,8 @@ const schema = `
     started_at       timestamptz,
     ended_at         timestamptz
   );
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS violation jsonb;
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS remaining jsonb;
   CREATE TABLE IF NOT EXISTS replays (
     job_id          text PRIMARY KEY,
     session_id      text NOT NULL REFERENCES sessions,
@@ -151,6 +159,8 @@ interface SessionRow {
   status: Status;
   cancel_requested: boolean;
   build: string | null;
+  violation: Violation | null;
+  remaining: number[] | null;
   result: SessionResult | null;
   reason: string | null;
   started_at: Date | null;
@@ -272,6 +282,23 @@ export class Store {
     await this.#pool.query("UPDATE sessions SET status = $2 WHERE id = $1", [sessionId, status]);
   }
 
+  /** Also after a restart, when the search passes through earlier states again. */
+  async setRemaining(sessionId: string, remaining: number[], violation: Violation): Promise<void> {
+    await this.#pool.query(
+      "UPDATE sessions SET remaining = $2, violation = $3 WHERE id = $1",
+      [sessionId, JSON.stringify(remaining), JSON.stringify(violation)],
+    );
+  }
+
+  /** Newest first. */
+  async sessions(limit: number): Promise<Session[]> {
+    const { rows } = await this.#pool.query<SessionRow>(
+      "SELECT * FROM sessions ORDER BY created_at DESC, id LIMIT $1",
+      [limit],
+    );
+    return rows.map(toSession);
+  }
+
   async endSession(
     sessionId: string,
     status: Status,
@@ -374,6 +401,8 @@ function toSession(row: SessionRow): Session {
     status: row.status,
     cancelRequested: row.cancel_requested,
     build: row.build,
+    violation: row.violation,
+    remaining: row.remaining,
     result: row.result,
     reason: row.reason,
     startedAt: row.started_at,

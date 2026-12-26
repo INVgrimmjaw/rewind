@@ -15,6 +15,7 @@ const job: Job = {
   invariant: "stock-not-negative",
   expected: "sku:A",
   timeoutMs: 1_000,
+  withStates: false,
 };
 const outcome: JobOutcome = { verdict: "PASS", handled: 2, timedOut: false, durationMs: 5 };
 
