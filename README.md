@@ -1,0 +1,444 @@
+# Rewind
+
+**A flight recorder for microservices that finds the exact messages that caused a bug.**
+
+Rewind records the events flowing between services. When something breaks, it replays them in isolated Kubernetes sandboxes and keeps removing messages until only the ones needed to reproduce the failure are left.
+
+> 5,000 recorded messages in, 4 messages out: "these, in this order, make stock go negative."
+
+**Status:** milestone 1 is built (`packages/ddmin`); everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
+
+## Contents
+
+- [The problem](#the-problem)
+- [How it works](#how-it-works)
+- [Architecture](#architecture)
+- [Why each technology is here](#why-each-technology-is-here)
+- [The demo shop and its planted bug](#the-demo-shop-and-its-planted-bug)
+- [The shrinking algorithm](#the-shrinking-algorithm)
+- [Making replays deterministic](#making-replays-deterministic)
+- [Contracts](#contracts)
+- [Replay sandboxes](#replay-sandboxes)
+- [Web app](#web-app)
+- [Repository layout](#repository-layout)
+- [Milestones](#milestones)
+- [Testing](#testing)
+- [Deploying to GCP](#deploying-to-gcp)
+- [Scope and limitations](#scope-and-limitations)
+
+## The problem
+
+Event-driven systems fail because of combinations: a duplicate delivery, an unexpected order, a retry at the wrong moment. Logs show thousands of events around the failure but not which ones mattered. Reproducing the bug by hand can take days.
+
+Rewind automates that search. Its core is **delta debugging** (the `ddmin` algorithm by Andreas Zeller and Ralf Hildebrandt), applied to recorded service messages and run in parallel on Kubernetes.
+
+## How it works
+
+1. **Record.** Services use a small Node SDK. Every message a service receives is copied to a Kafka capture topic.
+2. **Detect.** An invariant is broken, such as `onHand >= 0`. The user opens the recording and picks that invariant.
+3. **Confirm.** Rewind replays the full recording in a sandbox. If the failure does not reproduce reliably, it stops and says so.
+4. **Shrink.** The coordinator splits the messages into candidate subsets. Workers replay the candidates in parallel and report pass or fail.
+5. **Explain.** The UI shows the minimal set of messages on a timeline, with a downloadable file that reproduces the bug.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Shop["Demo shop"]
+    O[orders]
+    P[payments]
+    I[inventory]
+  end
+
+  Shop <-->|business events| K[(Kafka)]
+  Shop -->|captured deliveries| K
+  K --> R[recorder]
+  R -->|recording files| G[(Cloud Storage)]
+  R -->|metadata| DB[(PostgreSQL)]
+
+  UI[React app] <-->|REST and SSE| API[Express API]
+  API --> DB
+  API -->|start session| Q[(RabbitMQ)]
+  Q <-->|commands, jobs, results| C[coordinator]
+  C --> DB
+  C <-->|verdict cache, progress| X[(Redis)]
+  X -->|live progress| API
+
+  Q <-->|jobs, results| S["Sandbox pods x N"]
+  G -->|recording| S
+```
+
+| Component | Responsibility |
+|---|---|
+| `orders`, `payments`, `inventory` | Demo services that produce realistic traffic and contain a planted bug |
+| `sdk` | Wraps consuming, publishing, the clock and ID generation; captures deliveries |
+| `recorder` | Reads the capture topic, writes recordings to object storage and an index to PostgreSQL |
+| `api` | Express REST API, plus Server-Sent Events for live progress |
+| `coordinator` | Runs the shrinking algorithm, creates jobs, collects verdicts |
+| `replayer` | Runs in each sandbox pod, feeds messages to the service and checks the invariant |
+| `web` | React app |
+
+## Why each technology is here
+
+| Technology | Role | Why not one of the others |
+|---|---|---|
+| **Kafka** | Business events and the capture log | Consumers can re-read history. RabbitMQ classic and quorum queues drop a message once it is acknowledged |
+| **RabbitMQ** | Session commands, replay jobs and results | Each job needs one worker, its own ack, redelivery and dead-lettering |
+| **Redis** | Verdict cache, cancellation flags, locks, live progress | Fast, short-lived shared state. Everything in it can be rebuilt |
+| **PostgreSQL** | Sessions, recording index, demo shop data | Durable, relational state |
+| **Kubernetes** | Isolated sandboxes that scale with the queue | Resource limits, network isolation and automatic cleanup |
+| **Google Cloud** | GKE, Artifact Registry, Cloud Storage | Hosting for the live demo |
+
+## The demo shop and its planted bug
+
+`inventory` keeps two numbers for each SKU: `onHand` and `reserved`.
+
+| Message | What the handler does |
+|---|---|
+| `inventory.restocked` | Creates the SKU if needed and increases `onHand` |
+| `order.placed` | Reserves stock, or rejects the order if not enough is available |
+| `payment.completed` | Ignores orders with no reservation; otherwise decreases `onHand` |
+
+**The bug:** `payment.completed` does not check whether that order was already committed. Kafka consumers commonly run with at-least-once delivery, so a redelivered payment reduces stock twice.
+
+**Invariant:** `onHand >= 0` for every SKU.
+
+**Expected minimal reproduction:**
+
+| # | Message | State afterwards |
+|---|---|---|
+| 1 | `inventory.restocked` sku=A qty=1 | onHand 1 |
+| 2 | `order.placed` order=42 sku=A qty=1 | onHand 1, reserved 1 |
+| 3 | `payment.completed` order=42 | onHand 0 |
+| 4 | `payment.completed` order=42 (redelivery) | onHand **-1** |
+
+Removing any one of the four makes the failure disappear, so this is the known correct answer for the end-to-end test. The traffic generator hides these messages among thousands of unrelated ones.
+
+## The shrinking algorithm
+
+### Verdicts
+
+| Verdict | Meaning |
+|---|---|
+| `FAIL` | The same invariant broke. This candidate still reproduces the bug |
+| `PASS` | The replay finished and the invariant held |
+| `UNRESOLVED` | The replay crashed, timed out or broke a different invariant. Treated as "does not reproduce" |
+
+Matching on the **same** invariant matters. Otherwise the search can drift to an unrelated bug.
+
+### Steps
+
+**1. Slice first.** Keep only messages that share an entity (such as the SKU or its orders) with the failure. Replay the slice. If it still fails, continue with it; if not, go back to the full recording.
+
+**2. Run `ddmin`.**
+
+```text
+ddmin(messages):
+  n = 2
+  while length(messages) >= 2:
+    chunks = split(messages, n)
+
+    if some chunk FAILs:
+      messages = that chunk
+      n = 2
+    else if some complement (messages without one chunk) FAILs:
+      messages = that complement
+      n = max(n - 1, 2)
+    else if n < length(messages):
+      n = min(2 * n, length(messages))
+    else:
+      stop
+  return messages
+```
+
+Messages always keep their original relative order.
+
+**3. Verify.** Replay the final result several times. Report it only if every run fails.
+
+### Guarantee
+
+The result is **1-minimal**: removing any single message makes the failure disappear. It is not guaranteed to be the smallest possible reproduction. In the worst case the number of replays grows quadratically with the number of messages, which is why slicing, caching and parallel workers matter.
+
+### Running it in parallel
+
+- Publish every candidate in a round at once.
+- If several candidates fail, pick the one with the lowest index, not the first to finish. The search then takes the same path every time.
+- Once a failing candidate is found and all lower-indexed ones have finished, cancel the rest through a Redis flag.
+- Look up each candidate in the verdict cache before publishing it.
+
+## Making replays deterministic
+
+This is the hardest part of the project. If the same messages can give different verdicts, the search is meaningless.
+
+| Source of randomness | How it is handled |
+|---|---|
+| Current time | Services call `ctx.now()`. During replay it returns the recorded time |
+| Random IDs | Services call `ctx.id()`. During replay it is derived from the delivery ID and a call counter |
+| Concurrency | The replayer delivers one message at a time and waits for the handler to finish |
+| Calls to other services | Not allowed inside handlers in version 1 |
+| Published messages | Captured by the SDK in replay mode and never sent |
+| Leftover state | The database is reset before every candidate |
+
+An ESLint rule should ban `Date.now()`, `new Date()`, `Math.random()` and `crypto.randomUUID()` in service handlers.
+
+Before shrinking, the full recording is replayed 3 times. If the verdicts differ, the session ends as `FLAKY` with an explanation.
+
+### SDK usage
+
+```ts
+import { createService } from "@rewind/sdk";
+
+const service = createService({ name: "inventory" });
+
+service.on("payment.completed", async (message, ctx) => {
+  await commitStock(ctx.db, message.payload.orderId, ctx.now());
+  await ctx.publish("stock.committed", {
+    id: ctx.id(),
+    orderId: message.payload.orderId,
+  });
+});
+
+await service.start();
+```
+
+## Contracts
+
+Define these once in `packages/contracts` as Zod schemas and validate at every boundary.
+
+### Kafka topics
+
+| Topic | Key | Purpose |
+|---|---|---|
+| `shop.orders` | `orderId` | Order events |
+| `shop.payments` | `orderId` | Payment events |
+| `shop.inventory` | `sku` | Stock events |
+| `rewind.capture` | `service` | One record per delivery received by a service |
+
+All records from one service share a key, so they land in one partition and stay ordered. That order must match the order in which handlers ran, so version 1 runs **one instance of each recorded service, handling one message at a time**.
+
+### Captured delivery
+
+```json
+{
+  "schemaVersion": 1,
+  "deliveryId": "0b5c1c1e-6f0c-4f5e-9a51-1f1f0e6f7a10",
+  "service": "inventory",
+  "seq": 1842,
+  "receivedAt": "2026-12-25T14:03:11.482Z",
+  "source": { "topic": "shop.payments", "partition": 0, "offset": 991 },
+  "type": "payment.completed",
+  "messageId": "pay_7f3a",
+  "causationId": "ord_42",
+  "entities": ["order:42", "sku:A"],
+  "payload": { "orderId": "42", "sku": "A", "amount": 499 }
+}
+```
+
+Two deliveries of one message share a `messageId` but have different `deliveryId` values. Rewind must record both, because the duplicate is often the bug.
+
+### RabbitMQ
+
+| Name | Type | Purpose |
+|---|---|---|
+| `rewind.commands` | Quorum queue | Start and cancel sessions |
+| `rewind.jobs` | Quorum queue, delivery limit 3 | One replay per message, consumer prefetch 1 |
+| `rewind.results` | Quorum queue | Verdicts returned to the coordinator |
+| `rewind.dlx` | Exchange | Receives jobs that exceed the delivery limit |
+| `rewind.jobs.dead` | Quorum queue | Dead jobs. The coordinator records them as `UNRESOLVED` |
+
+```json
+{
+  "jobId": "job_01",
+  "sessionId": "ses_01",
+  "round": 4,
+  "candidateIndex": 2,
+  "recordingUri": "gs://rewind-recordings/rec_01.ndjson.gz",
+  "seqs": [12, 57, 1841, 1842],
+  "invariant": "stock-not-negative",
+  "timeoutMs": 30000
+}
+```
+
+Workers acknowledge a job only after its result has been published with a publisher confirm. A job can therefore run twice, so the coordinator ignores repeated results for the same `jobId`.
+
+### Redis keys
+
+| Key | Contents | Expiry |
+|---|---|---|
+| `rewind:verdict:{hash}` | Cached verdict | 7 days |
+| `rewind:cancel:{sessionId}:{round}` | Tells workers to skip the rest of a round | 1 hour |
+| `rewind:lock:session:{sessionId}` | Stops two coordinators running one session | 30 seconds, renewed |
+| `rewind:progress:{sessionId}` | Pub/Sub channel for live progress | None |
+
+`hash` is the SHA-256 of the recording ID, service image digest, invariant version and ordered `seqs`. Including the image digest means a code change never reuses an old verdict. Never cache a verdict caused by an infrastructure failure.
+
+After every round the coordinator saves its state to PostgreSQL, so a restarted coordinator can resume.
+
+### REST API
+
+| Method and path | Purpose |
+|---|---|
+| `GET /api/recordings` | List recordings |
+| `GET /api/recordings/:id/messages` | Paged messages, filterable by type and entity |
+| `POST /api/sessions` | Start shrinking: `{ recordingId, invariant }` |
+| `GET /api/sessions/:id` | Status, rounds and result |
+| `GET /api/sessions/:id/events` | Live progress over SSE |
+| `POST /api/sessions/:id/cancel` | Cancel a session |
+| `GET /api/sessions/:id/reproduction` | Download the minimal reproduction |
+
+Session status: `QUEUED`, `CONFIRMING`, `SHRINKING`, `VERIFYING`, then one of `DONE`, `NOT_REPRODUCED`, `FLAKY`, `CANCELLED` or `ERROR`.
+
+## Replay sandboxes
+
+Starting a pod for every candidate would be too slow, so Rewind keeps a pool of warm pods. Each pod contains:
+
+- **replayer**: takes a job, feeds in the messages, checks the invariant and publishes the verdict
+- **service under test**: the same image as the live service, started with `REWIND_MODE=replay`
+- **postgres**: a throwaway database, reset before each candidate
+
+**Isolation rules**
+
+- Sandboxes run in their own `rewind-sandbox` namespace.
+- A NetworkPolicy allows traffic out only to RabbitMQ, Redis, object storage and DNS.
+- The service container receives no credentials for shared infrastructure.
+- Containers run as non-root with CPU and memory limits.
+- KEDA scales the pool on the length of `rewind.jobs`, down to zero when idle.
+
+## Web app
+
+| Screen | What it shows |
+|---|---|
+| **Recordings** | Service, time range, message count and broken invariants |
+| **Timeline** | Messages in order, coloured by type, with duplicates marked |
+| **Live search** | Messages fading out as they are ruled out, plus round, replays run and cache hits |
+| **Result** | The minimal messages, state after each one, and a download button |
+
+The live search is the centrepiece of the demo.
+
+## Repository layout
+
+```text
+rewind/
+├── README.md
+├── apps/
+│   ├── api/                 Express API
+│   ├── coordinator/         Shrinking sessions
+│   ├── recorder/            Kafka to object storage
+│   ├── replayer/            Runs in sandbox pods
+│   └── web/                 React app
+├── services/
+│   ├── orders/
+│   ├── payments/
+│   └── inventory/           Contains the planted bug
+├── packages/
+│   ├── contracts/           Zod schemas and shared types
+│   ├── ddmin/               Pure algorithm, no I/O
+│   └── sdk/                 Capture and replay SDK
+├── tools/
+│   └── traffic-generator/   Seeded, repeatable traffic
+├── deploy/
+│   ├── compose/             Local infrastructure
+│   ├── helm/rewind/         Helm chart
+│   └── terraform/           GCP resources
+└── package.json             npm workspaces
+```
+
+**Stack:** Node.js, TypeScript, Express, React with Vite, PostgreSQL, npm workspaces. Suggested clients are `@confluentinc/kafka-javascript`, `amqplib` and `ioredis`.
+
+Object storage sits behind a small interface: local disk in development, Cloud Storage in production.
+
+## Milestones
+
+Build in this order. Each one ends with something that works.
+
+### 1. Algorithm
+- [x] `packages/ddmin` with an injected async `test(candidate)` function
+- [x] Unit and property-based tests
+
+**Done when:** it reduces a synthetic list of 1,000 items to a known set of 4.
+
+### 2. Demo shop
+- [ ] Docker Compose with Kafka (KRaft mode, one broker) and PostgreSQL
+- [ ] The three services, the first version of the SDK and the traffic generator
+
+**Done when:** a fixed seed makes stock go negative every time.
+
+### 3. Record and replay
+- [ ] Capture topic, recorder and recording files
+- [ ] Replay mode in the SDK
+- [ ] A command-line replayer that runs without Kubernetes
+
+**Done when:** the same recording gives the same verdict 20 times in a row.
+
+### 4. Automatic shrinking
+- [ ] RabbitMQ jobs, coordinator and Redis verdict cache
+- [ ] Cancellation, dead-lettering and resume after a restart
+
+**Done when:** a recording of 5,000 messages shrinks to the expected 4, even if a worker is killed partway through.
+
+### 5. Web app
+- [ ] API, recordings list, timeline, live search and result screens
+
+**Done when:** a new user can find the bug without touching the terminal.
+
+### 6. Kubernetes
+- [ ] Helm chart, warm sandbox pool, NetworkPolicy and KEDA scaling on a local `kind` cluster
+
+**Done when:** adding workers measurably shortens a session, and the numbers are recorded in this README.
+
+### 7. Google Cloud
+- [ ] Terraform, image publishing from GitHub Actions, deployment to GKE
+- [ ] Demo video
+
+**Done when:** the public demo works and `terraform destroy` removes everything.
+
+## Testing
+
+| Level | What to check |
+|---|---|
+| Unit | `ddmin` on lists with known answers, including empty and single-item input |
+| Property-based | Results always fail, are always 1-minimal and always keep message order |
+| Contract | Invalid messages are rejected at every boundary |
+| Integration | Kafka, RabbitMQ and Redis through Testcontainers |
+| Determinism | One recording, 20 replays, one verdict |
+| Fault injection | Kill workers and the coordinator during a session |
+| End to end | The planted bug shrinks to the expected 4 messages |
+
+## Deploying to GCP
+
+| Resource | Use |
+|---|---|
+| GKE, one zonal cluster | Runs everything |
+| Spot node pool | Sandbox pods only, since their jobs are safe to retry |
+| Artifact Registry | Container images |
+| Cloud Storage | Recordings, deleted automatically after 30 days |
+| Workload Identity Federation | Storage access without key files |
+
+To keep the demo cheap, Kafka, RabbitMQ, Redis and PostgreSQL run inside the cluster as single replicas. This is **not** a highly available setup.
+
+**Cost controls**
+- Develop on Docker Compose and `kind`; use GCP only for milestone 7.
+- Set a budget alert before creating the cluster. Alerts notify, but do not stop spending.
+- Run `terraform destroy` after each demo, then check for leftover disks and IP addresses.
+
+## Scope and limitations
+
+**Version 1 supports** one service under test at a time, Node services that use the SDK, and failures that can be written as an invariant.
+
+**It does not support**
+- Bugs caused by true concurrency inside or between services
+- Handlers that call other services or external APIs
+- Recordings that start from existing state; each one must begin with an empty database
+
+**Sensitive data:** recordings contain real payloads. The SDK must support redacting fields before capture, and the demo must use only generated data.
+
+**Later ideas**
+- Start replays from a database snapshot
+- Replay several services together
+- Search over message order as well as message presence
+- Generate a failing test file from the minimal reproduction
+- Use a fixed service version to confirm that a patch resolves the bug
+
+## Further reading
+
+- Andreas Zeller and Ralf Hildebrandt, *Simplifying and Isolating Failure-Inducing Input*, IEEE Transactions on Software Engineering, 2002
