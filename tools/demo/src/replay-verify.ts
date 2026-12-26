@@ -88,7 +88,6 @@ async function withRecording(
         deliveries: selectSeqs(recorded, deliveries.map((d) => d.seq)),
         invariant: "stock-not-negative",
         databaseUrl: stack.databaseUrl("replay", "replay"),
-        timeoutMs: 60_000,
       }),
     );
   } catch (error) {

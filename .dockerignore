@@ -1,0 +1,9 @@
+# Only what deploy/images copies.
+*
+!package.json
+!package-lock.json
+!*/*/package.json
+!*/*/dist
+**/*.d.ts
+**/*.map
+**/*.tsbuildinfo

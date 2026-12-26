@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { Agent, request } from "node:http";
 import { createInterface } from "node:readline";
+import { json } from "node:stream/consumers";
 import type { CapturedDelivery } from "@rewind/contracts";
 
 export type Verdict = "FAIL" | "PASS" | "UNRESOLVED";
@@ -31,6 +33,15 @@ export interface DriveOptions {
 const START_TIMEOUT_MS = 20_000;
 
 /**
+ * Grows with the number of messages, so that a long recording is not cut off
+ * while a short candidate that hangs is still given up on quickly. The rate is
+ * about twice what the slowest measured setup needs.
+ */
+export function defaultTimeoutMs(messageCount: number): number {
+  return 30_000 + 100 * messageCount;
+}
+
+/**
  * Starts the service in a new process, feeds it the deliveries one at a time
  * and checks the invariant after each one. It throws, without a verdict, if
  * the service cannot start: that says nothing about the deliveries.
@@ -48,6 +59,7 @@ export async function drive(options: DriveOptions): Promise<ReplayResult> {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const published = createHash("sha256");
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   let handled = 0;
   const finish = (result: Pick<ReplayResult, "verdict" | "reason" | "seq">): ReplayResult => ({
     ...result,
@@ -56,18 +68,14 @@ export async function drive(options: DriveOptions): Promise<ReplayResult> {
   });
 
   try {
-    const url = `http://127.0.0.1:${await portOf(child)}/deliver`;
+    const port = await portOf(child);
     const signal = AbortSignal.timeout(timeoutMs);
     for (const delivery of deliveries) {
       const { seq } = delivery;
       try {
-        const response = await fetch(url, {
-          method: "POST",
-          body: JSON.stringify(delivery),
-          signal,
-        });
-        const answer = (await response.json()) as { published?: unknown; error?: string };
-        if (!response.ok) return finish({ verdict: "UNRESOLVED", seq, reason: `${answer.error}` });
+        const { status, answer } = await deliver(delivery, port, agent, signal);
+        if (status !== 200)
+          return finish({ verdict: "UNRESOLVED", seq, reason: `${answer.error}` });
         published.update(JSON.stringify(answer.published));
       } catch (error) {
         const reason = signal.aborted
@@ -81,8 +89,40 @@ export async function drive(options: DriveOptions): Promise<ReplayResult> {
     }
     return finish({ verdict: "PASS" });
   } finally {
+    agent.destroy();
     await stop(child);
   }
+}
+
+/** Uses `node:http` because `fetch` was measured at 13 ms per call, against 1 ms. */
+function deliver(
+  delivery: CapturedDelivery,
+  port: number,
+  agent: Agent,
+  signal: AbortSignal,
+): Promise<{ status: number | undefined; answer: { published?: unknown; error?: string } }> {
+  return new Promise((resolve, reject) => {
+    const body = Buffer.from(JSON.stringify(delivery));
+    request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/deliver",
+        method: "POST",
+        agent,
+        signal,
+        headers: { "content-type": "application/json", "content-length": body.length },
+      },
+      (response) => {
+        json(response).then(
+          (answer) => resolve({ status: response.statusCode, answer: answer as object }),
+          reject,
+        );
+      },
+    )
+      .on("error", reject)
+      .end(body);
+  });
 }
 
 /** Waits for the line in which the service says it is ready. */

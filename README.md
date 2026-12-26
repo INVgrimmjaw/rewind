@@ -169,12 +169,25 @@ npm run demo:down
 |---|---|
 | `npm run record -- --service inventory` | Saves everything captured for a service so far to `.rewind/recordings`, and its metadata to PostgreSQL |
 | `npm run replay -- <path or uri>` | Resets a throwaway database, replays the recording and prints `FAIL`, `PASS` or `UNRESOLVED` |
+| `npm run replay:local -- <path or uri>` | The same without a container. Slower on Windows and macOS, but needs no image build |
 | `npm run replay:verify` | The milestone 3 check: records a run and replays it 20 times, then tries the 4 expected messages with and without each one |
 | `npm run lint` | Checks service handlers for banned clock and randomness calls |
 
 The replayer starts the service in replay mode in a new process, delivers one message at a time and checks the invariant after each. It stops at the first violation and names the message that caused it. Its exit code is 0 for `PASS`, 1 for `FAIL`, 2 for `UNRESOLVED` and 3 when it could not run, for example because the database is down. That last case is not a verdict.
 
-A replay may take 30 seconds before it counts as `UNRESOLVED`. Raise `--timeout-ms` for long recordings.
+A replay may take 30 seconds, plus 0.1 seconds for each message, before it counts as `UNRESOLVED`. Change this with `--timeout-ms`.
+
+### Replay speed
+
+A replay makes about seven small database round trips per message, one of them to check the invariant. The network between the service and PostgreSQL therefore decides its speed, so `npm run replay` runs the replayer in a container next to the database.
+
+Measured on one Windows machine with Docker Desktop, replaying a 5,088-message recording that fails at message 4,245:
+
+| Setup | Time | Per message |
+|---|---|---|
+| Replayer on Windows, using `fetch` | 228 s | 54 ms |
+| Replayer on Windows, using `node:http` | 141 s | 33 ms |
+| Replayer in a container next to PostgreSQL | 67 s | 16 ms |
 
 The metadata is lost with the demo's in-memory database, but the recording files stay and can still be replayed.
 
@@ -420,6 +433,7 @@ rewind/
 │   └── traffic-generator/   Seeded, repeatable traffic
 ├── deploy/
 │   ├── compose/             Local infrastructure
+│   ├── images/              Container images
 │   ├── helm/rewind/         Helm chart
 │   └── terraform/           GCP resources
 └── package.json             npm workspaces

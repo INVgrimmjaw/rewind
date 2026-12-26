@@ -17,8 +17,9 @@
     "demo:down": "docker compose -f deploy/compose/compose.yaml down -v",
     "lint": "eslint services",
     "record": "npm run build --silent && node apps/recorder/dist/cli.js",
-    "replay": "npm run build --silent && node apps/replayer/dist/cli.js",
-    "replay:verify": "npm run build && node tools/demo/dist/replay-verify.js"
+    "replay": "npm run build --silent && node apps/replayer/dist/in-container.js",
+    "replay:verify": "npm run build && node tools/demo/dist/replay-verify.js",
+    "replay:local": "npm run build --silent && node apps/replayer/dist/cli.js"
   },
   "devDependencies": {
     "@babel/core": "^8.1.9",

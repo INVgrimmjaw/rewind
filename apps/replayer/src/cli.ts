@@ -8,7 +8,7 @@ const usage = `Usage: npm run replay -- <recording> [options]
   <recording>          Path or file:// URI of an .ndjson.gz recording
   --seqs 12,57,1841    Replay only these messages, in recorded order
   --invariant <name>   Default: stock-not-negative
-  --timeout-ms <ms>    Default: 30000
+  --timeout-ms <ms>    Default: 30000, plus 100 for each message
 
 Exit code: 0 PASS, 1 FAIL, 2 UNRESOLVED, 3 no verdict because of an error`;
 
@@ -20,7 +20,7 @@ try {
     options: {
       seqs: { type: "string" },
       invariant: { type: "string", default: "stock-not-negative" },
-      "timeout-ms": { type: "string", default: "30000" },
+      "timeout-ms": { type: "string" },
       help: { type: "boolean", default: false },
     },
   });
@@ -41,7 +41,9 @@ try {
     databaseUrl:
       process.env.REPLAY_DATABASE_URL ??
       "postgres://replay:rewind-local@localhost:15432/replay",
-    timeoutMs: wholeNumber("--timeout-ms", values["timeout-ms"]),
+    ...(values["timeout-ms"] !== undefined && {
+      timeoutMs: wholeNumber("--timeout-ms", values["timeout-ms"]),
+    }),
   });
   console.log(result.verdict);
   if (result.reason) console.log(`At seq ${result.seq}: ${result.reason}`);

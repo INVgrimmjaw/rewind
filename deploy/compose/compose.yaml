@@ -28,6 +28,19 @@ services:
       timeout: 2s
       retries: 60
 
+  # Not started by "up". "npm run replay" runs it once per replay.
+  replayer:
+    profiles: [replay]
+    image: rewind-replayer
+    build:
+      context: ../..
+      dockerfile: deploy/images/replayer.Dockerfile
+    environment:
+      REPLAY_DATABASE_URL: postgres://replay:rewind-local@postgres:5432/replay
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   postgres:
     image: postgres:18-alpine
     # Trades crash safety for speed. The data lives in memory and is lost when the

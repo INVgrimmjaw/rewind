@@ -11,7 +11,8 @@ import {
 import pg from "pg";
 import { Stack, type StackOptions } from "./stack.js";
 
-const TIMEOUT_MS = 90_000;
+const MIN_TIMEOUT_MS = 90_000;
+const TIMEOUT_MS_PER_ORDER = 300;
 const WATCHER = "demo-watcher";
 
 export interface RunOptions extends PlanOptions {
@@ -38,6 +39,7 @@ export async function runDemo(
 ): Promise<RunResult> {
   const stack = new Stack(stackOptions);
   const plan = createPlan(options);
+  const timeoutMs = Math.max(MIN_TIMEOUT_MS, options.orders * TIMEOUT_MS_PER_ORDER);
   const timeout = new AbortController();
   const closers: (() => unknown)[] = [];
   try {
@@ -51,8 +53,8 @@ export async function runDemo(
       stack.startServices(
         options.duplicate ? { DUPLICATE_PAYMENT_ORDER_ID: plan.duplicate.orderId } : {},
       ),
-      sleep(TIMEOUT_MS, undefined, { signal: timeout.signal }).then(() => {
-        throw new Error(`The shop did not finish within ${TIMEOUT_MS / 1000} s`);
+      sleep(timeoutMs, undefined, { signal: timeout.signal }).then(() => {
+        throw new Error(`The shop did not finish within ${timeoutMs / 1000} s`);
       }),
     ]);
 

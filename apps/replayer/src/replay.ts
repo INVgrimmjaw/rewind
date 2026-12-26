@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { CapturedDelivery } from "@rewind/contracts";
 import pg from "pg";
-import { drive, type ReplayResult } from "./drive.js";
+import { defaultTimeoutMs, drive, type ReplayResult } from "./drive.js";
 import { invariants } from "./invariants.js";
 
 export interface ReplayOptions {
@@ -9,7 +9,8 @@ export interface ReplayOptions {
   invariant: string;
   /** A throwaway database, whose name must start with "replay". */
   databaseUrl: string;
-  timeoutMs: number;
+  /** Default: see `defaultTimeoutMs`. */
+  timeoutMs?: number;
 }
 
 /** Resets the throwaway database, replays the deliveries and gives a verdict. */
@@ -17,7 +18,7 @@ export async function replayDeliveries({
   deliveries,
   invariant,
   databaseUrl,
-  timeoutMs,
+  timeoutMs = defaultTimeoutMs(deliveries.length),
 }: ReplayOptions): Promise<ReplayResult> {
   const check = Object.hasOwn(invariants, invariant) ? invariants[invariant] : undefined;
   if (!check)

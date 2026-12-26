@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { parseCapturedDelivery } from "@rewind/contracts";
 import { describe, expect, it } from "vitest";
-import { drive } from "../src/drive.js";
+import { defaultTimeoutMs, drive } from "../src/drive.js";
 import { replayDeliveries, selectSeqs } from "../src/replay.js";
 
 const entry = fileURLToPath(new URL("fixtures/service.mjs", import.meta.url));
@@ -68,6 +68,11 @@ describe("drive", () => {
     expect(a.publishedDigest).toBe(b.publishedDigest);
     expect(a.publishedDigest).not.toBe(c.publishedDigest);
   });
+});
+
+it("scales the default timeout with the number of messages", () => {
+  expect(defaultTimeoutMs(0)).toBe(30_000);
+  expect(defaultTimeoutMs(5_000)).toBe(530_000);
 });
 
 describe("selectSeqs", () => {
