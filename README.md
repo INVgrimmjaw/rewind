@@ -6,7 +6,7 @@ Rewind records the events flowing between services. When something breaks, it re
 
 > 5,000 recorded messages in, 4 messages out: "these, in this order, make stock go negative."
 
-**Status:** milestones 1 to 4 are built: the `ddmin` algorithm, the demo shop, record and replay, and automatic shrinking from the command line. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
+**Status:** milestones 1 to 5 are built: the `ddmin` algorithm, the demo shop, record and replay, automatic shrinking, and the web app. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
 
 ## Contents
 
@@ -17,6 +17,7 @@ Rewind records the events flowing between services. When something breaks, it re
 - [The demo shop and its planted bug](#the-demo-shop-and-its-planted-bug)
 - [Running the demo shop](#running-the-demo-shop)
 - [Recording and replaying](#recording-and-replaying)
+- [Finding a bug in the web app](#finding-a-bug-in-the-web-app)
 - [Shrinking a recording](#shrinking-a-recording)
 - [The shrinking algorithm](#the-shrinking-algorithm)
 - [Making replays deterministic](#making-replays-deterministic)
@@ -79,7 +80,7 @@ flowchart LR
 | `api` | Express REST API, plus Server-Sent Events for live progress |
 | `coordinator` | Runs the shrinking algorithm, creates jobs, collects verdicts |
 | `replayer` | Runs in each sandbox pod, feeds messages to the service and checks the invariant |
-| `web` | React app |
+| `web` | React app, served by `api` |
 
 ## Why each technology is here
 
@@ -190,10 +191,30 @@ Measured on one Windows machine with Docker Desktop, replaying a 5,088-message r
 | Replayer on Windows, using `node:http` | 141 s | 33 ms |
 | Replayer in a container next to PostgreSQL | 67 s | 16 ms |
 
-## Shrinking a recording
+## Finding a bug in the web app
 
 ```sh
-npm run rewind:up -- --workers 4        # RabbitMQ, Redis, PostgreSQL, the coordinator and workers
+npm install
+npm run rewind:up        # prints the address, http://localhost:8080
+```
+
+Everything else happens in the browser:
+
+1. Pick a recording. Two samples with a known answer are included, and recordings made with `npm run record` appear by themselves.
+2. Press **Find the cause**.
+3. Watch messages fade as they are ruled out. The search runs on the server, so the page can be closed, reloaded or opened twice.
+4. Read the messages that are left, with the stock after each one, and download them as a recording.
+
+The app has no accounts, so it is published on this machine only. Set `REWIND_PORT` to use another port. To work on the screens with live reload, run `npm run dev -w apps/web` next to it.
+
+`npm run web:verify` is the milestone 5 check. It starts Rewind with no data and finds the bug in a real browser, using only what a person can click. It needs Microsoft Edge, or Chrome with `-- --browser chrome`.
+
+## Shrinking a recording
+
+The same from the command line:
+
+```sh
+npm run rewind:up -- --workers 4        # the web app, coordinator, workers and what they need
 npm run shrink -- <recording>           # prints the messages that cause the failure
 npm run rewind:down
 ```
@@ -432,13 +453,20 @@ A job is saved before it is published, and marked once RabbitMQ has confirmed it
 
 | Method and path | Purpose |
 |---|---|
+| `GET /api/invariants` | The rules that can be checked |
 | `GET /api/recordings` | List recordings |
-| `GET /api/recordings/:id/messages` | Paged messages, filterable by type and entity |
-| `POST /api/sessions` | Start shrinking: `{ recordingId, invariant }` |
+| `GET /api/recordings/:id` | One recording with its earlier searches, and every message in brief |
+| `GET /api/recordings/:id/messages` | Paged messages, filterable by type, entity and duplicates |
+| `POST /api/sessions` | Start shrinking: `{ recordingId, invariant }`, with optional `slice` and `cache` |
+| `GET /api/sessions` | List sessions, or those of one `recordingId` |
 | `GET /api/sessions/:id` | Status, rounds and result |
 | `GET /api/sessions/:id/events` | Live progress over SSE |
 | `POST /api/sessions/:id/cancel` | Cancel a session |
 | `GET /api/sessions/:id/reproduction` | Download the minimal reproduction |
+
+Errors are `{ "error": "..." }`. Live progress sends the whole state when the browser connects and after every change, always read from PostgreSQL. A Redis message only says when to look, and the API also looks every 2 seconds, so a lost message can delay the display but never make it wrong.
+
+There are no accounts. To keep other websites from using the API through the browser, it answers only under its own host names (`ALLOWED_HOSTS`) and accepts only JSON.
 
 Session status: `QUEUED`, `CONFIRMING`, `SHRINKING`, `VERIFYING`, then one of `DONE`, `NOT_REPRODUCED`, `FLAKY`, `CANCELLED` or `ERROR`.
 
@@ -477,7 +505,7 @@ The live search is the centrepiece of the demo.
 rewind/
 ├── README.md
 ├── apps/
-│   ├── api/                 Express API
+│   ├── api/                 REST API and live progress
 │   ├── coordinator/         Shrinking sessions and their command line
 │   ├── recorder/            Kafka to recording files
 │   ├── replayer/            Replays: command line and workers
@@ -491,7 +519,8 @@ rewind/
 │   ├── ddmin/               Pure algorithm, no I/O
 │   ├── queue/               RabbitMQ queues and Redis keys
 │   ├── recordings/          Recording file format and storage
-│   └── sdk/                 Service SDK: live, capture and replay
+│   ├── sdk/                 Service SDK: live, capture and replay
+│   └── store/               Sessions, verdicts and the recording index in PostgreSQL
 ├── tools/
 │   ├── demo/                Runs the demo shop, and the checks for each milestone
 │   └── traffic-generator/   Seeded, repeatable traffic
@@ -538,7 +567,7 @@ Build in this order. Each one ends with something that works.
 **Done when:** a recording of 5,000 messages shrinks to the expected 4, even if a worker is killed partway through.
 
 ### 5. Web app
-- [ ] API, recordings list, timeline, live search and result screens
+- [x] API, recordings list, timeline, live search and result screens
 
 **Done when:** a new user can find the bug without touching the terminal.
 

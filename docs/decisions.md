@@ -27,3 +27,63 @@ Each entry is a question I would normally have asked, what I chose, and why. The
 **Why:** the only way to know is to replay the recording, which takes a minute for a large one. Doing that unasked for every recording would keep the workers busy.
 
 **Undo:** start a confirm-only session for each new recording.
+
+### 4. How is the state after each message found?
+
+**Choice:** the invariant knows. Besides listing violations, it can return the values behind one, here `onHand` and `reserved` of the SKU. The verify replays report them after each message.
+
+**Why:** the values come from a real replay of the final messages, and no screen has to know about stock.
+
+**Undo:** replace `state` in `apps/replayer/src/invariants.ts`.
+
+### 5. What does the download contain?
+
+**Choice:** an ordinary recording file with only the minimal messages.
+
+**Why:** `npm run replay` can run it at once, and it can be kept as a test fixture. A script or a test in some framework would need choices that differ per project.
+
+**Undo:** change one endpoint, `GET /api/sessions/:id/reproduction`.
+
+### 6. Who may use the web app?
+
+**Choice:** whoever sits at this computer. There are no accounts. Ports are published on this machine only, the API refuses unknown host names, and it accepts only JSON, so that other websites cannot use it through the browser.
+
+**Why:** accounts are not in the README. Recordings hold real payloads, so open access from a network would be wrong.
+
+**Undo:** a public demo in milestone 7 needs its own answer, at least read-only access to samples.
+
+### 7. Which endpoints were added to the README's list?
+
+**Choice:** `GET /api/invariants`, `GET /api/recordings/:id` and `GET /api/sessions`.
+
+**Why:** the screens need the rule's description, every message in brief to draw them all at once, and earlier searches.
+
+### 8. Which browser runs the check?
+
+**Choice:** the Microsoft Edge that is already installed, driven by `playwright-core`.
+
+**Why:** the full Playwright package downloads its own browsers, a few hundred megabytes outside this project.
+
+**Undo:** pass `--browser chrome`, or install Playwright's browsers in CI.
+
+### 9. What does "cache hits" count?
+
+**Choice:** every answer found without a new replay: verdicts from earlier sessions, and candidates that this session had already tried.
+
+**Why:** both save a replay, which is what the reader wants to know. The API reports them separately.
+
+### 10. Is the hosted copy of the system-design document updated?
+
+**Choice:** no. Only the local file is.
+
+**Why:** you allowed one change outside this repo, the local file. Publishing goes further than that.
+
+**Undo:** say so, and I will publish the current version.
+
+### 11. What to do about the demo check that started to fail?
+
+**Choice:** two changes outside milestone 5. Kafka moved from 4.1.1 to 4.1.2, and the services' Kafka clients now repeat temporary errors for up to 30 seconds instead of 3. The check itself was not changed.
+
+**Why:** both causes were found in the broker's logs. Kafka 4.1.1 fails when the system clock steps back, which 4.1.2 corrects. And an overloaded broker was out of service for 8 seconds, which a service should survive. Details are in [the results](milestone-5-results.md#a-bug-in-kafka-that-this-uncovered).
+
+**Undo:** revert the commit "Survive clock steps and short broker outages".

@@ -1,6 +1,6 @@
 # Milestone 5 plan: web app
 
-**Status:** started on 2026-12-26 without waiting for approval, as instructed. Choices that would normally have been questions are in [decisions.md](decisions.md).
+**Status:** started on 2026-12-26 without waiting for approval, as instructed, and built. See [the results](milestone-5-results.md). Choices that would normally have been questions are in [decisions.md](decisions.md).
 
 **Done when** (from the README): a new user can find the bug without touching the terminal.
 
