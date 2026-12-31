@@ -1,7 +1,7 @@
 # GitHub Actions signs in with a token that GitHub issues for each run. There is no
 # key to store in GitHub.
 resource "google_iam_workload_identity_pool" "github" {
-  workload_identity_pool_id = "rewind-github"
+  workload_identity_pool_id = var.github_pool
 
   depends_on = [google_project_service.this]
 }

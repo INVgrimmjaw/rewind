@@ -42,6 +42,12 @@ variable "github_repository" {
   default     = "INVgrimmjaw/rewind"
 }
 
+variable "github_pool" {
+  description = "Name of the identity pool that GitHub signs in to. Google keeps the name of a deleted one for 30 days, so give another to create everything again sooner."
+  type        = string
+  default     = "rewind-github"
+}
+
 variable "sandbox_machines" {
   description = "The most spot machines for replays. There are none while nothing is searched."
   type        = number
