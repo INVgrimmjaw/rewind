@@ -38,8 +38,14 @@ const CHART = "deploy/helm/rewind";
 const work = dirname(KUBECONFIG);
 const { log } = console;
 
-/** Starts what is not there yet. `helmArgs` are extra settings for the chart. */
-export async function up(helmArgs: readonly string[] = []): Promise<void> {
+/**
+ * Starts what is not there yet. `helmArgs` are extra settings for the chart.
+ * `prepare` runs once the namespaces exist.
+ */
+export async function up(
+  helmArgs: readonly string[] = [],
+  prepare: () => Promise<void> = async () => {},
+): Promise<void> {
   assertEnoughMemory();
   assertInstalled("docker", "kind", "kubectl", "helm");
   await mkdir(work, { recursive: true });
@@ -50,7 +56,7 @@ export async function up(helmArgs: readonly string[] = []): Promise<void> {
       run("kind", ["load", "docker-image", `rewind:${tag}`, "--name", CLUSTER]),
     ),
     timed("KEDA ready", installKeda),
-    ensureSecrets(),
+    ensureSecrets().then(prepare),
   ]);
   await timed("chart installed", () =>
     installChart(["--set", `image.tag=${tag}`, "--set", `api.nodePort=${NODE_PORT}`, ...helmArgs]),
@@ -63,6 +69,13 @@ export async function up(helmArgs: readonly string[] = []): Promise<void> {
 export async function configure(settings: Record<string, string | number>): Promise<void> {
   const args = Object.entries(settings).flatMap(([name, value]) => ["--set", `${name}=${value}`]);
   await installChart(["--reuse-values", ...args]);
+}
+
+/** Installs the same image under a new name, as the next deployment would. */
+export async function deployAgain(): Promise<void> {
+  await run("docker", ["tag", "rewind", "rewind:again"]);
+  await run("kind", ["load", "docker-image", "rewind:again", "--name", CLUSTER]);
+  await configure({ "image.tag": "again" });
 }
 
 /** Removes the release, its data, KEDA and the cluster. */

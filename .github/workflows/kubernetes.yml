@@ -14,6 +14,7 @@ on:
           - everything
           - smoke test
           - demo shop
+          - like Google Cloud
 
 permissions:
   contents: read
@@ -36,8 +37,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npm run k8s:up -- ${{ inputs.check == 'demo shop' && '--set demo.enabled=true' || '' }}
-      - run: npm run k8s:verify -- ${{ inputs.check == 'smoke test' && '--smoke' || inputs.check == 'demo shop' && '--demo' || '' }}
+      - run: npm run k8s:up -- ${{ inputs.check == 'demo shop' && '--set demo.enabled=true' || inputs.check == 'like Google Cloud' && '--like-google-cloud' || '' }}
+      - run: npm run k8s:verify -- ${{ inputs.check == 'smoke test' && '--smoke' || inputs.check == 'demo shop' && '--demo' || inputs.check == 'like Google Cloud' && '--like-google-cloud' || '' }}
       - name: Save logs, events and descriptions
         if: failure()
         run: node tools/k8s/dist/collect.js

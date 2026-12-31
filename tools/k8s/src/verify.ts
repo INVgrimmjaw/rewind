@@ -6,6 +6,7 @@ import {
   ensureKubeconfig,
   kubectl,
   SANDBOX_NAMESPACE,
+  WEB_PORT,
 } from "./cluster.js";
 import {
   findInside,
@@ -17,7 +18,7 @@ import {
   WorkerWatch,
   type Search,
 } from "./inspect.js";
-import { configure, down, up } from "./install.js";
+import { configure, deployAgain, down, up } from "./install.js";
 import { hideInWorkflowLog, passwordOf, passwordsInCluster } from "./secrets.js";
 import { large, small, WebApp, type Sample } from "./web-app.js";
 
@@ -33,8 +34,11 @@ const { values } = parseArgs({
     smoke: { type: "boolean", default: false },
     /** Only the demo shop, in a cluster that was started with it. */
     demo: { type: "boolean", default: false },
+    /** A cluster that was started with --like-google-cloud. */
+    "like-google-cloud": { type: "boolean", default: false },
   },
 });
+const rehearsal = values["like-google-cloud"];
 const { log } = console;
 const failures: string[] = [];
 const started = performance.now();
@@ -61,9 +65,13 @@ let limit = 2;
 /** What the search of deletePods is compared with. */
 let smallBaseline: Search | undefined;
 try {
-  if (values.demo) await part("A recording from the demo shop", recordDemo);
+  if (rehearsal) {
+    await part("A recording from the demo shop, through a bucket", recordDemo);
+    await part("Limits for visitors", limitVisitors);
+    await part("The next deployment", deployNextVersion);
+  } else if (values.demo) await part("A recording from the demo shop", recordDemo);
   else await part("From zero workers to a result", fromZero);
-  if (!values.smoke && !values.demo) {
+  if (!values.smoke && !values.demo && !rehearsal) {
     await part("The recording of 5,088 messages, then back to zero", largeThenZero);
     await part("One worker and two", compare);
     await part("Pods deleted during a search", deletePods);
@@ -87,6 +95,7 @@ if (peaks.length > 0) {
 log(`\n${failures.length === 0 ? "PASS" : `FAIL:\n  ${failures.join("\n  ")}`}`);
 if (values.smoke) log("Only the smoke test was run");
 if (values.demo) log("Only the demo shop was checked");
+if (rehearsal) log("Only what differs on Google Cloud was checked");
 log(`Took ${seconds(started)} s`);
 process.exitCode = failures.length === 0 ? 0 : 1;
 
@@ -100,6 +109,42 @@ async function fromZero(): Promise<void> {
   await until("the first replay", 180, async () => (await readSearch(id)).attempts.length > 0);
   log(`       the first replay began ${seconds(pressed)} s after the button was pressed`);
   await expectResult(small);
+}
+
+/** Not through the web app, because one person cannot press the button this fast. */
+async function limitVisitors(): Promise<void> {
+  const post = (path: string, body: object) =>
+    fetch(`http://localhost:${WEB_PORT}/api/sessions${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const search = { recordingId: large.id, invariant: "stock-not-negative", slice: false, cache: false };
+  const answers = await Promise.all(Array.from({ length: 8 }, () => post("", search)));
+  const statuses = answers.map(({ status }) => status).sort().join(" ");
+  check("5 searches may wait, and no more", statuses === "201 201 201 201 201 429 429 429", statuses);
+  const bodies = await Promise.all(answers.map((answer) => answer.json() as Promise<{ id?: string }>));
+  for (const { id } of bodies) if (id) await post(`/${id}/cancel`, {});
+  await until("the cancelled searches to end", 120, async () => {
+    const answer = await fetch(`http://localhost:${WEB_PORT}/api/sessions`);
+    const sessions = (await answer.json()) as { status: string }[];
+    return sessions.every(({ status }) => status === "DONE" || status === "CANCELLED");
+  });
+}
+
+/** A new image gets a new Job for the shop's orders, which must not order again. */
+async function deployNextVersion(): Promise<void> {
+  const before = await app.listed();
+  await deployAgain();
+  const job = ["-n", APP_NAMESPACE, "job/shop-orders-once-again"];
+  await kubectl(["wait", ...job, "--for=condition=complete", "--timeout=300s"]);
+  const output = await kubectl(["logs", ...job, "-c", "orders"]);
+  check("the shop does not get its orders twice", output.includes("Nothing to do"), output.trim());
+  const after = await app.listed();
+  check("the recordings are still there", String(after) === String(before), after.join(", "));
+  await app.startSearch(small);
+  const { title, seqs } = await app.result(small);
+  check("the new version finds the cause", String(seqs) === String(small.seqs), `"${title}"`);
 }
 
 /** The chart's Job sends orders through the shop, then records them. */

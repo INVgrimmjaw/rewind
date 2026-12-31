@@ -5,6 +5,14 @@ mock_provider "google" {
       number = "123456789"
     }
   }
+  # Other resources check the form of these.
+  mock_resource "google_service_account" {
+    defaults = {
+      name   = "projects/my-project/serviceAccounts/example@my-project.iam.gserviceaccount.com"
+      email  = "example@my-project.iam.gserviceaccount.com"
+      member = "serviceAccount:example@my-project.iam.gserviceaccount.com"
+    }
+  }
 }
 
 variables {
