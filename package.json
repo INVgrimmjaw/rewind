@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "build": "tsc -b tsconfig.build.json && npm run build -w apps/web",
+    "demo:video": "npm run build && node tools/demo/dist/video.js",
     "startup:verify": "npm run build && node tools/demo/dist/startup-verify.js",
     "handback:verify": "npm run build && node tools/demo/dist/handback-verify.js",
     "web:verify": "npm run build && node tools/demo/dist/web-verify.js",
