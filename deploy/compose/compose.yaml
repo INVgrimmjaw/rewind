@@ -4,10 +4,11 @@ name: rewind
 
 services:
   kafka:
-    image: apache/kafka-native:4.1.2
-    # This image sometimes crashes in its first second, before Kafka runs, so it
-    # gets 3 tries. Not a restart policy: while Docker restarts a container it calls
-    # it unhealthy, and "up --wait" gives up.
+    # Not kafka-native, which needs less memory but sometimes crashes or hangs before
+    # Kafka runs.
+    image: apache/kafka:4.1.2
+    # Tries 3 times if Kafka stops with an error. Not a restart policy: while Docker
+    # restarts a container it calls it unhealthy, and "up --wait" gives up.
     command:
       - bash
       - -c
@@ -20,6 +21,7 @@ services:
         done
         exit 1
     environment:
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx256m
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093

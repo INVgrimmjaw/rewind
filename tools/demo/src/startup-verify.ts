@@ -89,7 +89,7 @@ async function databases(): Promise<void> {
   }
 }
 
-/** Kafka's native image sometimes crashes as it starts. The demo shop must still start. */
+/** The demo shop must start even if Kafka crashes first, as its native image sometimes did. */
 async function kafka(): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), "rewind-"));
   const crash = join(directory, "crash.sh");

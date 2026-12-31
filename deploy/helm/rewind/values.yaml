@@ -51,7 +51,7 @@ images:
   rabbitmq: rabbitmq:4.4.2-management-alpine
   redis: redis:8.12.2-alpine
   postgres: postgres:18-alpine
-  kafka: apache/kafka-native:4.1.2
+  kafka: apache/kafka:4.1.2
 
 # Limits. The memory is also reserved, the CPU is not.
 resources:
@@ -64,6 +64,6 @@ resources:
   replayer: { cpu: "1", memory: 512Mi }
   service: { cpu: "2", memory: 256Mi }
   replayPostgres: { cpu: "1", memory: 320Mi }
-  kafka: { cpu: "1", memory: 512Mi }
+  kafka: { cpu: "1", memory: 768Mi }
   shopPostgres: { cpu: 500m, memory: 256Mi }
   shopService: { cpu: 500m, memory: 192Mi }
