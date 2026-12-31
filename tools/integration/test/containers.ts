@@ -30,13 +30,13 @@ function describe(file: string, name: string): Service {
 async function start(
   { image, environment = {}, command }: Service,
   port: number,
-  { host, ready }: { host?: number; ready?: RegExp } = {},
+  { host, ready, times = 1 }: { host?: number; ready?: RegExp; times?: number } = {},
 ): Promise<Running> {
   const variables = Object.entries(environment).map(([key, value]) => [key, String(value)]);
   let container = new GenericContainer(image)
     .withEnvironment(Object.fromEntries(variables))
     .withExposedPorts(host ? { container: port, host } : port)
-    .withWaitStrategy(ready ? Wait.forLogMessage(ready) : Wait.forListeningPorts())
+    .withWaitStrategy(ready ? Wait.forLogMessage(ready, times) : Wait.forListeningPorts())
     .withStartupTimeout(120_000);
   if (command) container = container.withCommand(command);
   const started = await container.start();
@@ -50,8 +50,8 @@ export const startRedis = () => start(describe("rewind.yaml", "redis"), 6379);
 
 export const startPostgres = () => {
   const service = describe("rewind.yaml", "postgres");
-  // The image starts a server for its setup first, which listens only on a socket.
-  return start(service, 5432, { ready: /listening on IPv4 address/ });
+  // The image starts a server for its setup first, so the second message counts.
+  return start(service, 5432, { ready: /ready to accept connections/, times: 2 });
 };
 
 export async function startKafka(): Promise<Running> {

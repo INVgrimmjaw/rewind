@@ -60,8 +60,9 @@ describe("Cloud Storage's API", () => {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const [file] = await new ObjectStorage(url, "recordings").list();
-    expect(await readRecording(anyReader(url), file!.uri)).toHaveLength(86);
+    const files = await new ObjectStorage(url, "recordings").list();
+    const { uri } = files.find(({ name }) => name === "rec_1.ndjson.gz")!;
+    expect(await readRecording(anyReader(url), uri)).toHaveLength(86);
     // Sandboxes cannot write through it.
     const writing = new ObjectStorage(url, "recordings").write("new", from(Buffer.from("x")));
     await expect(writing).rejects.toThrow(/40[45]/);

@@ -81,6 +81,7 @@ jobs:
           terraform_version: 1.17.3
       - run: terraform fmt -check -recursive -diff
       - run: terraform init -backend=false -input=false
+        if: ${{ !cancelled() }}
       - run: terraform validate
       # With a stand-in for Google Cloud. Nothing is created, and no account is used.
       - run: terraform test
