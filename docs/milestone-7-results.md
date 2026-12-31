@@ -14,7 +14,7 @@ Work of 2026-12-31. All checks ran in GitHub Actions, on runners with 4 CPUs and
 | Recordings in Cloud Storage | 4 integration tests against `fake-gcs-server`, unit tests for signing in and for repeated requests, and the rehearsal |
 | Limits for a public demo | Unit tests, and 8 searches at once in the rehearsal |
 | Tests with real Kafka, RabbitMQ, Redis and PostgreSQL | 25 integration tests through Testcontainers, on every push |
-| Demo video, 75 seconds | [demo.mp4](demo.mp4), recorded by `npm run demo:video`. The search in it is real and took 77 s. That part is shown 5 times faster, and says so |
+| Demo video, 75 seconds | [demo.mp4](demo.mp4?raw=true), recorded by `npm run demo:video`. The search in it is real and took 77 s. That part is shown 5 times faster, and says so |
 | A Kafka that always starts | [15 runs of the demo check](#kafka-starts-every-time) |
 
 ## Rehearsal on `kind`

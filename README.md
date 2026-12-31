@@ -6,9 +6,9 @@ Rewind records the events flowing between services. When something breaks, it re
 
 > 5,000 recorded messages in, 4 messages out: "these, in this order, make stock go negative."
 
-[![A field of 5,088 coloured squares, one for each message. Most of them fade in steps, until 4 messages are left.](docs/demo.gif)](docs/demo.mp4)
+[![A field of 5,088 coloured squares, one for each message. Most of them fade in steps, until 4 messages are left.](docs/demo.gif)](docs/demo.mp4?raw=true)
 
-**[Watch the demo video](docs/demo.mp4)** (75 seconds, no sound). It shows a real search, which took 77 seconds. The moving picture above is about 10 times faster than that.
+**[Download the demo video](docs/demo.mp4?raw=true)** (75 seconds, 3 MB, no sound). It shows a real search, which took 77 seconds. The moving picture above is about 10 times faster than that.
 
 **Status:** milestones 1 to 6 are built: the `ddmin` algorithm, the demo shop, record and replay, automatic shrinking, the web app, and Kubernetes. Of milestone 7, everything is built except the deployment itself, so there is no public demo yet. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
 
