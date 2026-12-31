@@ -81,7 +81,7 @@ resource "google_container_node_pool" "main" {
   node_count = 1
 
   node_config {
-    machine_type    = "e2-standard-2"
+    machine_type    = "e2-highmem-2" # Updates need room for a second copy of some pods.
     disk_type       = "pd-standard"
     disk_size_gb    = 50
     service_account = google_service_account.machines.email

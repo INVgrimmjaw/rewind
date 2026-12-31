@@ -30,6 +30,8 @@ export async function startFakeStorage(): Promise<void> {
     metadata,
     spec: {
       automountServiceAccountToken: false,
+      // The server would take FAKE_GCS_PORT, which Kubernetes sets, for its own setting.
+      enableServiceLinks: false,
       securityContext: {
         ...{ runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 },
         seccompProfile: { type: "RuntimeDefault" },
