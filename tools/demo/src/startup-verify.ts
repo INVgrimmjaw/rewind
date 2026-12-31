@@ -124,6 +124,21 @@ async function kafka(): Promise<void> {
       results.every((result) => result === "started"),
       results.filter((result) => result !== "started").join("\n"),
     );
+    // What the image costs, for choosing one. Not a check.
+    const plain = new Stack({
+      project: "rewind-verify-startup",
+      kafkaPort: kafkaPort!,
+      postgresPort: postgresPort!,
+    });
+    await plain.remove();
+    const started = performance.now();
+    await plain.reset();
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+    await sleep(10_000);
+    const usage = await docker(
+      ...["stats", "--no-stream", "--format", "{{.MemUsage}}", "rewind-verify-startup-kafka-1"],
+    );
+    console.log(`     the shop's containers start in ${seconds} s. Kafka uses ${usage.trim()}`);
   } finally {
     await stack.remove();
     await rm(directory, { recursive: true });
