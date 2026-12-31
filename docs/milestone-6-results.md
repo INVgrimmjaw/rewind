@@ -4,7 +4,7 @@ Measured on 2026-12-26 in GitHub Actions, on runners with 4 CPUs and 16 GB. No c
 
 **Criterion: adding workers measurably shortens a session. Pass.** A second worker makes the search of all 5,088 messages about 25% shorter. On the 86-message recording it makes no clear difference.
 
-**One open problem:** the image that Docker Compose uses for the demo shop's Kafka sometimes does not start, which makes `demo:verify` fail in about 1 of 4 runs. See [BLOCKED.md](BLOCKED.md). It does not touch anything in the table below.
+**One problem was open at the time:** the image that Docker Compose used for the demo shop's Kafka sometimes did not start, which made `demo:verify` fail in about 1 of 4 runs. It did not touch anything in the table below, and [another image](decisions.md#19-which-kafka-image-does-the-demo-shop-use) has solved it since.
 
 ## Criteria
 
@@ -107,7 +107,7 @@ The third bug made `shrink:verify` fail in 2 of 7 runs. `npm run startup:verify`
 | `replay:verify` | Pass |
 | `handback:verify` | Pass |
 | `startup:verify` | Pass |
-| `demo:verify` | **Fails sometimes.** The last version passed 11 of 15 runs. In the other 4, Kafka did not start. See [BLOCKED.md](BLOCKED.md) |
+| `demo:verify` | **Fails sometimes.** The last version passed 11 of 15 runs. In the other 4, Kafka did not start. [Solved since](decisions.md#19-which-kafka-image-does-the-demo-shop-use) |
 | Demo shop on Kubernetes | Pass, run once, before the database fix: 220 messages recorded and shrunk to 4, with stock 1, 1, 0, −1 |
 
 ## GitHub Actions minutes

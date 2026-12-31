@@ -6,7 +6,11 @@ Rewind records the events flowing between services. When something breaks, it re
 
 > 5,000 recorded messages in, 4 messages out: "these, in this order, make stock go negative."
 
-**Status:** milestones 1 to 5 are built: the `ddmin` algorithm, the demo shop, record and replay, automatic shrinking, and the web app. Everything else is still design. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
+[![A field of 5,088 coloured squares, one for each message. Most of them fade in steps, until 4 messages are left.](docs/demo.gif)](docs/demo.mp4)
+
+**[Watch the demo video](docs/demo.mp4)** (75 seconds, no sound). It shows a real search, which took 77 seconds. The moving picture above is about 10 times faster than that.
+
+**Status:** milestones 1 to 6 are built: the `ddmin` algorithm, the demo shop, record and replay, automatic shrinking, the web app, and Kubernetes. Of milestone 7, everything is built except the deployment itself, so there is no public demo yet. This README is the specification. Tick off the [milestones](#milestones) as they are built, and keep this file accurate in every commit.
 
 ## Contents
 
@@ -148,8 +152,8 @@ You need Node.js 24 or later and Docker. Run `npm install` once, then:
 | `npm run demo` | Deletes the demo's containers and data, starts empty ones, runs seed 42 and shows the stock of the expected SKU going negative |
 | `npm run demo -- --no-duplicate` | The same run without the duplicate payment. No stock goes negative |
 | `npm run demo -- --seed 7 --orders 500` | A different or larger run |
-| `npm run demo:verify` | 10 runs with the duplicate and 10 without, each from empty containers. Takes about 6 minutes. In GitHub Actions about 1 run in 4 fails because Kafka does not start, see [docs/BLOCKED.md](docs/BLOCKED.md) |
-| `npm run startup:verify` | Checks that the shop starts even if Kafka's image crashes first, and that workers can claim databases at the same moment |
+| `npm run demo:verify` | 10 runs with the duplicate and 10 without, each from empty containers. Takes about 6 minutes |
+| `npm run startup:verify` | Checks that the shop starts even if Kafka crashes first, and that workers can claim databases at the same moment |
 | `npm run demo:down` | Removes the containers that `npm run demo` leaves running |
 | `npm test` | Unit and property-based tests. Needs no Docker |
 
@@ -208,6 +212,8 @@ Everything else happens in the browser:
 4. Read the messages that are left, with the stock after each one, and download them as a recording.
 
 The app has no accounts, so it is published on this machine only. Set `REWIND_PORT` to use another port. To work on the screens with live reload, run `npm run dev -w apps/web` next to it.
+
+`npm run demo:video` records the demo video with the same web app. It needs Microsoft Edge and `ffmpeg`. The **Demo video** workflow does it in GitHub Actions.
 
 `npm run web:verify` is the milestone 5 check. It starts Rewind with no data and finds the bug in a real browser, using only what a person can click. It needs Microsoft Edge, or Chrome with `-- --browser chrome`.
 
@@ -473,6 +479,14 @@ Errors are `{ "error": "..." }`. Live progress sends the whole state when the br
 
 There are no accounts. To keep other websites from using the API through the browser, it answers only under its own host names (`ALLOWED_HOSTS`) and accepts only JSON.
 
+For a public demo, the API can refuse more than it should handle. A limit counts for all visitors together, and one that is not set does not apply:
+
+| Variable | Limits | Answer beyond it |
+|---|---|---|
+| `MAX_UNFINISHED_SESSIONS` | Searches that wait or run | 429 |
+| `MAX_SESSIONS_PER_HOUR` | Searches started in the last hour | 429 |
+| `MAX_WATCHERS` | Browsers that follow live progress | 503 |
+
 Session status: `QUEUED`, `CONFIRMING`, `SHRINKING`, `VERIFYING`, then one of `DONE`, `NOT_REPRODUCED`, `FLAKY`, `CANCELLED` or `ERROR`.
 
 ## Replay sandboxes
@@ -507,13 +521,14 @@ You need Docker, `kind`, `kubectl`, Helm and at least 7 GB of memory. With less,
 |---|---|
 | `npm run k8s:up` | Creates a one-node `kind` cluster, builds and loads the image, installs KEDA and the chart, and prints the address, http://localhost:8081 |
 | `npm run k8s:up -- --set demo.enabled=true` | The same with Kafka and the demo shop, which record something new |
+| `npm run k8s:up -- --like-google-cloud` | Rehearses the deployment to Google Cloud: the same settings, with a stand-in for Cloud Storage. Check it with `npm run k8s:verify -- --like-google-cloud` |
 | `npm run k8s:verify` | The milestone 6 check, in a real browser. It needs Chrome, or Edge with `-- --browser msedge`. It deletes the cluster and installs it again |
 | `npm run k8s:down` | Removes everything, including the recordings and sessions in the cluster |
 
 - Every call to a cluster names the context `kind-rewind` and uses its own configuration file in `.rewind`, so no other cluster can be reached.
 - Passwords are new for each cluster. They are passed through standard input, and written to no file or command line.
 - Settings are described in [deploy/helm/rewind/values.yaml](deploy/helm/rewind/values.yaml), such as `workers.max`.
-- Sandboxes read recordings from a small read-only server that speaks Cloud Storage's read API. Real Cloud Storage comes with milestone 7.
+- Sandboxes read recordings from a small read-only server that speaks Cloud Storage's read API. Behind it is a volume, or a bucket in Cloud Storage if `storage.bucket` is set. Only that server signs in to the bucket, so sandboxes need neither credentials nor the internet.
 
 ### One worker and two
 
@@ -561,8 +576,9 @@ rewind/
 │   ├── sdk/                 Service SDK: live, capture and replay
 │   └── store/               Sessions, verdicts and the recording index in PostgreSQL
 ├── tools/
-│   ├── demo/                Runs the demo shop, and the checks for milestones 2 to 5
-│   ├── k8s/                 Starts, checks and removes a Kubernetes cluster
+│   ├── demo/                Runs the demo shop, the checks for milestones 2 to 5, and the demo video
+│   ├── integration/         Tests against real Kafka, RabbitMQ, Redis, PostgreSQL and storage
+│   ├── k8s/                 Starts, checks and removes a Kubernetes cluster, and deploys to GKE
 │   └── traffic-generator/   Seeded, repeatable traffic
 ├── fixtures/recordings/     Two recordings with a known answer
 ├── deploy/
@@ -570,12 +586,14 @@ rewind/
 │   ├── images/              The container image
 │   ├── helm/rewind/         Helm chart
 │   └── terraform/           GCP resources
+├── docs/                    Plans, results, decisions, and how to deploy
+├── .github/workflows/       Tests on every push. The rest is started by hand
 └── package.json             npm workspaces
 ```
 
 **Stack:** Node.js, TypeScript, Express, React with Vite, PostgreSQL, npm workspaces. The Kafka client is `@platformatic/kafka`, used only inside `packages/sdk`. It replaced `@confluentinc/kafka-javascript`, whose native module is blocked by application control policies on some Windows machines. RabbitMQ and Redis are used through `amqplib` and `ioredis`, only inside `packages/queue`.
 
-Object storage sits behind a small interface. `file://` addresses are read from local disk, and `gs://` addresses through Cloud Storage's API.
+Object storage sits behind a small interface. `file://` addresses are read from local disk, and `gs://` addresses through Cloud Storage's API. On Google Cloud, a pod signs in with its own identity, and there are no key files.
 
 ## Milestones
 
@@ -617,8 +635,9 @@ Build in this order. Each one ends with something that works.
 **Done when:** adding workers measurably shortens a session, and the numbers are recorded in this README.
 
 ### 7. Google Cloud
-- [ ] Terraform, image publishing from GitHub Actions, deployment to GKE
-- [ ] Demo video
+- [x] Terraform, image publishing and the deployment workflow, tested without a Google account
+- [x] Demo video
+- [ ] Deployment to GKE
 
 **Done when:** the public demo works and `terraform destroy` removes everything.
 
@@ -629,28 +648,35 @@ Build in this order. Each one ends with something that works.
 | Unit | `ddmin` on lists with known answers, including empty and single-item input |
 | Property-based | Results always fail, are always 1-minimal and always keep message order |
 | Contract | Invalid messages are rejected at every boundary |
-| Integration | Kafka, RabbitMQ and Redis through Testcontainers |
-| Cluster | The chart's output on every test run. In GitHub Actions: scaling, network rules, credentials and lost pods on a real cluster |
+| Integration | Kafka, RabbitMQ, Redis, PostgreSQL and a stand-in for Cloud Storage, through Testcontainers. `npm run test:integration` needs Docker |
+| Cluster | The chart's output on every test run. In GitHub Actions: scaling, network rules, credentials and lost pods on a real cluster, and a rehearsal with the settings for Google Cloud |
+| Google Cloud | `terraform test`, with a stand-in for Google that creates nothing |
 | Determinism | One recording, 20 replays, one verdict |
 | Fault injection | Kill workers and the coordinator during a session |
 | End to end | The planted bug shrinks to the expected 4 messages |
 
+GitHub Actions runs the unit, property-based, contract, integration and Terraform tests on every push. The others take longer and are started by hand.
+
 ## Deploying to GCP
+
+**Not deployed yet.** Everything below is built and was tested without a Google account. [docs/deploying.md](docs/deploying.md) has the steps, the costs, the limits for visitors, and how to remove it all.
 
 | Resource | Use |
 |---|---|
 | GKE, one zonal cluster | Runs everything |
-| Spot node pool | Sandbox pods only, since their jobs are safe to retry |
+| One ordinary machine | Everything except sandboxes |
+| Spot node pool, 0 to 2 machines | Sandbox pods only, since their jobs are safe to retry |
 | Artifact Registry | Container images |
 | Cloud Storage | Recordings, deleted automatically after 30 days |
-| Workload Identity Federation | Storage access without key files |
+| Workload Identity Federation | Pods reach storage, and GitHub Actions publishes and deploys, without key files |
+| Load balancer with a fixed address | The public demo, with a certificate if there is a domain |
 
 To keep the demo cheap, Kafka, RabbitMQ, Redis and PostgreSQL run inside the cluster as single replicas. This is **not** a highly available setup.
 
 **Cost controls**
 - Develop on Docker Compose and `kind`; use GCP only for milestone 7.
-- Set a budget alert before creating the cluster. Alerts notify, but do not stop spending.
-- Run `terraform destroy` after each demo, then check for leftover disks and IP addresses.
+- Terraform creates a budget alert before the cluster. Alerts notify, but do not stop spending.
+- After each demo, run the workflow's `remove`, then `terraform destroy`. Then check for leftover disks and IP addresses.
 
 ## Scope and limitations
 

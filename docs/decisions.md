@@ -130,8 +130,52 @@ Each entry is a question I would normally have asked, what I chose, and why. The
 
 ### 18. What happens when Kafka's image crashes as it starts?
 
-**Choice:** with Docker Compose, the container tries up to 3 times, and the checks say when that happened. This is not a full solution: the image can also hang. What to do about that is for you to decide, see [BLOCKED.md](BLOCKED.md).
+**Choice:** with Docker Compose, the container tries up to 3 times, and the checks say when that happened. This did not solve the problem, because the image could also hang. Decision 19 does.
 
 **Why:** without it, one crash stops the demo shop from starting.
 
 **Undo:** remove `command` in `deploy/compose/compose.yaml`.
+
+## Milestone 7
+
+You asked to finish everything in the README up to the deployment. No Google account was used, and nothing was deployed.
+
+### 19. Which Kafka image does the demo shop use?
+
+**Choice:** the regular one, `apache/kafka:4.1.2`, with a Java heap of at most 256 MB. It was the fix that I recommended.
+
+**Why:** the smaller `apache/kafka-native`, which Kafka's documentation calls experimental, crashed or hung in about 1 of 50 starts, before Kafka ran. Neither restarting the container nor trying again inside it solved that. The regular image started 300 times out of 300. It needs 256 MB instead of 183 MB, and the shop's containers start in 4.1 s instead of 3.1 s.
+
+### 20. How do sandboxes read recordings from Cloud Storage?
+
+**Choice:** through Rewind's small recordings server, as in milestone 6. Only that server signs in to the bucket, and it may only read. The recorder has an identity of its own that may only add files.
+
+**Why:** a sandbox runs the service under test, so it should have neither credentials nor a way to the internet. Reading the bucket directly would need both.
+
+**Undo:** give the sandboxes an identity, and allow Google's addresses in their network policy.
+
+### 21. How is a public demo protected without accounts?
+
+**Choice:** limits for all visitors together: 5 unfinished searches, 60 started per hour, and 100 browsers that follow one live. There are no limits per visitor.
+
+**Why:** they keep the cost and the load within bounds without storing anything about visitors. What remains is that a visitor can cancel another visitor's search, or use up the hourly limit for everyone. That is acceptable for a demo with generated data.
+
+**Undo:** the numbers are in `values-gke.yaml`. More than that needs accounts.
+
+### 22. Which tests run by themselves?
+
+**Choice:** the workflow **Tests** runs on every push: unit, contract, chart and integration tests, and those of Terraform. Everything on a cluster is still started by hand.
+
+**Why:** Windows now blocks Helm on your PC, so the chart can no longer be tested there. I did not work around that. The workflow takes about 1 minute.
+
+### 23. How is the deployment tested without deploying?
+
+**Choice:** in parts. Terraform's own tests with a stand-in for Google, the image published to a local registry, the storage code against a stand-in for Cloud Storage, and the settings for Google Cloud on a `kind` cluster.
+
+**Why:** each part that can fail is tried at least once. What is left is listed under [Not proven yet](milestone-7-results.md#not-proven-yet).
+
+### 24. Why does the README have three boxes for milestone 7 instead of two?
+
+**Choice:** the deployment has a box of its own, which stays empty.
+
+**Why:** otherwise a ticked box would claim a deployment that has not happened, or an empty one would hide work that is done.
