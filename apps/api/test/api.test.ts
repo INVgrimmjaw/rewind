@@ -9,9 +9,9 @@ import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import type { Command } from "@rewind/contracts";
 import { LocalStorage, readRecording } from "@rewind/recordings";
-import type { Recording, SavedReplay, Session } from "@rewind/store";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createApp } from "../src/app.js";
+import { isFinal, type Recording, type SavedReplay, type Session } from "@rewind/store";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp, type Limits } from "../src/app.js";
 import { Catalog } from "../src/catalog.js";
 import type { RecordingDetails, SessionEvent } from "../src/types.js";
 
@@ -25,7 +25,7 @@ let api: Awaited<ReturnType<typeof start>>;
 beforeEach(async () => (api = await start()));
 afterEach(() => api.stop());
 
-async function start() {
+async function start(limits?: Limits) {
   const directory = await mkdtemp(join(tmpdir(), "rewind-api-"));
   await copyFile(fixture, join(directory, "small.ndjson.gz"));
   const recordings: Recording[] = [];
@@ -39,6 +39,10 @@ async function start() {
     addRecording: async (recording: Recording) => void recordings.push(recording),
     session: async (id: string) => sessions.get(id),
     sessions: async () => [...sessions.values()].reverse(),
+    sessionCounts: async () => ({
+      unfinished: [...sessions.values()].filter(({ status }) => !isFinal(status)).length,
+      lastHour: sessions.size,
+    }),
     addSession: async (session: Pick<Session, "sessionId" | "recordingUri">) =>
       void addSession(session),
     requestCancel: async (id: string) => void (sessions.get(id)!.cancelRequested = true),
@@ -80,6 +84,7 @@ async function start() {
     invariants: [{ name: "stock-not-negative", description: "Stock never goes below zero" }],
     allowedHosts: ["localhost", "127.0.0.1"],
     refreshMs: 60_000,
+    ...(limits && { limits }),
   });
   const server: Server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -112,6 +117,53 @@ async function start() {
     },
   };
 }
+
+describe("limits, for when strangers can open the app", () => {
+  const body = { recordingId: "small", invariant: "stock-not-negative" };
+  const limited = async (limits: Partial<Limits>) => {
+    await api.stop();
+    api = await start({ unfinished: Infinity, perHour: Infinity, watchers: Infinity, ...limits });
+  };
+
+  it("lets no more searches wait than allowed, even if they start together", async () => {
+    await limited({ unfinished: 2 });
+    const answers = await Promise.all(Array.from({ length: 5 }, () => api.post("/sessions", body)));
+    expect(answers.map(({ status }) => status).sort()).toEqual([201, 201, 429, 429, 429]);
+    expect(api.commands).toHaveLength(2);
+    expect(answers.find(({ status }) => status === 429)!.body.error).toContain("Too many searches");
+  });
+
+  it("counts searches that have ended only towards the hour", async () => {
+    await limited({ unfinished: 1, perHour: 2 });
+    api.addSession({ status: "DONE" });
+    expect((await api.post("/sessions", body)).status).toBe(201);
+    await limited({ perHour: 1 });
+    api.addSession({ status: "DONE" });
+    const { status, body: answer } = await api.post("/sessions", body);
+    expect([status, answer.error]).toEqual([429, expect.stringContaining("last hour")]);
+  });
+
+  it("limits who can watch at once, and frees the place afterwards", async () => {
+    await limited({ watchers: 1 });
+    const { sessionId } = api.addSession({ status: "SHRINKING" });
+    const watch = (signal?: AbortSignal) =>
+      fetch(`${api.base}/sessions/${sessionId}/events`, { signal: signal ?? null });
+    const leave = new AbortController();
+    expect((await watch(leave.signal)).status).toBe(200);
+    expect((await watch()).status).toBe(503);
+    leave.abort();
+    await vi.waitFor(async () => {
+      const again = new AbortController();
+      const { status } = await watch(again.signal);
+      again.abort();
+      expect(status).toBe(200);
+    });
+  });
+
+  it("does not limit anything by default", async () => {
+    for (let i = 0; i < 10; i++) expect((await api.post("/sessions", body)).status).toBe(201);
+  });
+});
 
 describe("recordings", () => {
   it("lists files that nobody has indexed yet", async () => {

@@ -71,6 +71,20 @@ export async function down(): Promise<void> {
   if (!(await clusterExists())) return log("There is no cluster");
   assertInstalled("kubectl", "helm");
   await ensureKubeconfig();
+  await removeRewind();
+  await timed("cluster removed", () => run("kind", ["delete", "cluster", "--name", CLUSTER]));
+  await rm(KUBECONFIG, { force: true });
+}
+
+/** Installs KEDA, new passwords and the chart in the cluster that is in use. */
+export async function installRewind(helmArgs: readonly string[]): Promise<void> {
+  await mkdir(work, { recursive: true });
+  await Promise.all([timed("KEDA ready", installKeda), ensureSecrets()]);
+  await timed("chart installed", () => installChart(helmArgs));
+}
+
+/** Leaves nothing of Rewind in the cluster that is in use. */
+export async function removeRewind(): Promise<void> {
   await timed("chart removed", () =>
     helm(["uninstall", "rewind", "-n", APP_NAMESPACE, "--wait", "--ignore-not-found"]),
   );
@@ -81,8 +95,6 @@ export async function down(): Promise<void> {
   await timed("KEDA removed", async () =>
     kubectl(["delete", "--ignore-not-found", "-f", "-"], { input: await kedaManifest() }),
   );
-  await timed("cluster removed", () => run("kind", ["delete", "cluster", "--name", CLUSTER]));
-  await rm(KUBECONFIG, { force: true });
 }
 
 async function createCluster(): Promise<void> {
@@ -113,7 +125,8 @@ async function createCluster(): Promise<void> {
 async function buildTaggedImage(): Promise<string> {
   await buildImage();
   const id = await run("docker", ["image", "inspect", "rewind", "--format", "{{.Id}}"]);
-  const tag = id.trim().replace("sha256:", "").slice(0, 12);
+  // The letter keeps Helm from reading a tag of digits as a number.
+  const tag = `i${id.trim().replace("sha256:", "").slice(0, 11)}`;
   await run("docker", ["tag", "rewind", `rewind:${tag}`]);
   return tag;
 }
@@ -158,15 +171,17 @@ async function installChart(args: readonly string[]): Promise<void> {
   ]);
 }
 
-async function untilAnswering(url: string): Promise<void> {
-  for (let tries = 0; tries < 60; tries++) {
-    if (await fetch(url).then(({ ok }) => ok, () => false)) return;
+/** Asks once a second. */
+export async function untilAnswering(url: string, seconds = 60): Promise<void> {
+  for (let tries = 0; tries < seconds; tries++) {
+    const signal = AbortSignal.timeout(5_000);
+    if (await fetch(url, { signal }).then(({ ok }) => ok, () => false)) return;
     await sleep(1000);
   }
   throw new Error(`${url} does not answer`);
 }
 
-async function timed<T>(what: string, work: () => Promise<T>): Promise<T> {
+export async function timed<T>(what: string, work: () => Promise<T>): Promise<T> {
   const start = performance.now();
   const result = await work();
   log(`  ${what} (${Math.round((performance.now() - start) / 1000)} s)`);

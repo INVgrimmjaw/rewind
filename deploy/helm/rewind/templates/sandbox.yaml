@@ -41,6 +41,12 @@ spec:
       spec:
         restartPolicy: Never
         terminationGracePeriodSeconds: 30
+        {{- with .Values.workers.nodeSelector }}
+        nodeSelector: {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- with .Values.workers.tolerations }}
+        tolerations: {{- toYaml . | nindent 10 }}
+        {{- end }}
         {{- include "rewind.pod" (list 1000 1000) | nindent 8 }}
         # Sidecars: they are ready before the replayer starts and stop after it.
         initContainers:
@@ -108,7 +114,7 @@ spec:
             volumeMounts:
               - { name: replayer-tmp, mountPath: /tmp }
             {{- include "rewind.fileProbes" . | nindent 12 }}
-            {{- include "rewind.container" (list . "replayer") | nindent 12 }}
+            {{- include "rewind.container" (list . "replayer" 0 .Values.workers.cpuRequest) | nindent 12 }}
         volumes:
           - name: database
             emptyDir:

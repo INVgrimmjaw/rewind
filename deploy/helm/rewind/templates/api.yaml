@@ -26,6 +26,11 @@ spec:
               value: recordings
             - name: ALLOWED_HOSTS
               value: {{ .Values.api.allowedHosts | quote }}
+            {{- with .Values.api.limits }}
+            - { name: MAX_UNFINISHED_SESSIONS, value: {{ .unfinishedSessions | default "" | quote }} }
+            - { name: MAX_SESSIONS_PER_HOUR, value: {{ .sessionsPerHour | default "" | quote }} }
+            - { name: MAX_WATCHERS, value: {{ .watchers | default "" | quote }} }
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -47,6 +52,11 @@ kind: Service
 metadata:
   name: api
   labels: {{- include "rewind.labels" (list . "api") | nindent 4 }}
+  {{- if .Values.ingress.enabled }}
+  annotations:
+    cloud.google.com/neg: '{"ingress": true}'
+    cloud.google.com/backend-config: '{"default": "api"}'
+  {{- end }}
 spec:
   type: {{ if .Values.api.nodePort }}NodePort{{ else }}ClusterIP{{ end }}
   selector: {{- include "rewind.selector" (list . "api") | nindent 4 }}

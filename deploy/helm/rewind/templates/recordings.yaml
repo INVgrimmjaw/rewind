@@ -1,5 +1,7 @@
 # Offers the recordings read-only, in the way that Cloud Storage does. Sandboxes
-# read from it because they cannot mount a volume of another namespace.
+# read from it because they cannot mount a volume of another namespace. With a
+# bucket they still do: this pod signs in, so that the service under test needs
+# neither credentials nor the internet.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,19 +18,24 @@ spec:
       labels: {{- include "rewind.labels" (list . "recordings") | nindent 8 }}
     spec:
       {{- include "rewind.pod" (list 1000 1000) | nindent 6 }}
+      {{- if .Values.storage.bucket }}
+      serviceAccountName: recordings
+      {{- end }}
       containers:
         - name: recordings
           {{- include "rewind.image" . | nindent 10 }}
           args: [packages/recordings/dist/serve.js]
           env:
-            - { name: RECORDINGS_BUCKET, value: recordings }
-            - { name: RECORDINGS_DIRECTORY, value: /recordings/files }
+            {{- include "rewind.storageEnv" . | nindent 12 }}
+            - { name: SERVED_BUCKET, value: recordings }
             - { name: SAMPLES_DIRECTORY, value: /app/fixtures/recordings }
           ports:
             - name: http
               containerPort: 8080
+          {{- if not .Values.storage.bucket }}
           volumeMounts:
             - { name: recordings, mountPath: /recordings }
+          {{- end }}
           startupProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 1
@@ -41,11 +48,23 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 5
           {{- include "rewind.container" (list . "recordings") | nindent 10 }}
+      {{- if not .Values.storage.bucket }}
       volumes:
         - name: recordings
           persistentVolumeClaim:
             claimName: recordings
+      {{- end }}
 ---
+{{- if .Values.storage.bucket }}
+# Google Cloud lets this account read the bucket, and the recorder's create files
+# in it. See deploy/terraform.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: recordings
+  labels: {{- include "rewind.labels" (list . "recordings") | nindent 4 }}
+automountServiceAccountToken: false
+{{- else }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -56,6 +75,7 @@ spec:
   resources:
     requests:
       storage: {{ .Values.storage.recordings }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -14,26 +14,49 @@
 image:
   repository: rewind
   tag: latest
-  # The image is loaded into the cluster. There is no registry.
+  # With kind, the image is loaded into the cluster and there is no registry.
   pullPolicy: Never
 
 # Replays run here, apart from everything else.
 sandboxNamespace: rewind-sandbox
 
 api:
-  # Host names under which the app may be opened. It has no accounts, so do not
-  # make it reachable for anyone but yourself.
+  # Host names under which the app may be opened. It has no accounts: whoever can
+  # reach it sees every recording, and can start and cancel searches.
   allowedHosts: localhost,127.0.0.1
   # Opens this port on the node. Not opened by default.
   nodePort: null
+  # What all visitors together may use. Empty means no limit. Set these before
+  # strangers can open the app.
+  limits:
+    unfinishedSessions: null
+    sessionsPerHour: null
+    watchers: null
+
+# A public address on Google Cloud, for generated data only. See values-gke.yaml.
+ingress:
+  enabled: false
+  # The name of the reserved address.
+  addressName: ""
+  # With a host name, Google creates a certificate, and HTTP leads to HTTPS.
+  host: ""
 
 workers:
   # Replays at the same time. Each needs about 1 GB of memory.
   max: 2
   # A worker that had nothing to do for this long stops.
   idleSeconds: 60
+  # Reserved for each worker. Decides how many share a machine.
+  cpuRequest: 20m
+  # For machines that only run workers.
+  nodeSelector: {}
+  tolerations: []
 
 storage:
+  # A Cloud Storage bucket for recordings. Empty means a volume in the cluster.
+  # Only the recordings server and the recorder use it, never a sandbox.
+  bucket: ""
+  endpoint: https://storage.googleapis.com
   recordings: 1Gi
   postgres: 1Gi
   rabbitmq: 1Gi

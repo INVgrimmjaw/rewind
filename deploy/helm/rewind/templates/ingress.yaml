@@ -1,0 +1,54 @@
+{{- if .Values.ingress.enabled }}
+{{- $tls := ne .Values.ingress.host "" }}
+# The public address on Google Cloud. GKE turns this into a load balancer. Remove
+# the chart before the cluster, or the load balancer stays and costs money.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  labels: {{- include "rewind.labels" (list . "api") | nindent 4 }}
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: {{ required "Set ingress.addressName" .Values.ingress.addressName }}
+    {{- if $tls }}
+    networking.gke.io/managed-certificates: api
+    networking.gke.io/v1beta1.FrontendConfig: api
+    {{- end }}
+spec:
+  defaultBackend:
+    service:
+      name: api
+      port: { name: http }
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: api
+  labels: {{- include "rewind.labels" (list . "api") | nindent 4 }}
+spec:
+  # Live progress is one long answer. The default would cut it off after 30 seconds.
+  timeoutSec: 3600
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080
+{{- if $tls }}
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: api
+  labels: {{- include "rewind.labels" (list . "api") | nindent 4 }}
+spec:
+  domains: [{{ .Values.ingress.host }}]
+---
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: api
+  labels: {{- include "rewind.labels" (list . "api") | nindent 4 }}
+spec:
+  redirectToHttps:
+    enabled: true
+{{- end }}
+{{- end }}

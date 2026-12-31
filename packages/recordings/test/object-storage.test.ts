@@ -4,15 +4,18 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   anyReader,
+  googleSignIn,
   LocalStorage,
   ObjectStorage,
   readRecording,
   serveRecordings,
+  storageFrom,
 } from "../src/index.js";
 
 const fixture = fileURLToPath(
@@ -111,6 +114,111 @@ describe("object storage", () => {
       }),
     );
     await expect(buffer(new ObjectStorage(breaking, "b").read("gs://b/name"))).rejects.toThrow();
+  });
+});
+
+describe("writing to object storage", () => {
+  /** Accepts an upload after `failures` answers of 503 that did store it. */
+  async function bucket(failures = 0) {
+    const requests: { url: URL; authorization: string | undefined; body: string }[] = [];
+    const address = await listen(
+      createServer(async (request, response) => {
+        requests.push({
+          url: new URL(request.url!, "http://x"),
+          authorization: request.headers.authorization,
+          body: (await buffer(request)).toString(),
+        });
+        const stored = requests.length > 1;
+        response.writeHead(requests.length <= failures ? 503 : stored ? 412 : 200).end("{}");
+      }),
+    );
+    return { address, requests };
+  }
+
+  it("stores a new file and says where it is", async () => {
+    const { address, requests } = await bucket();
+    const storage = new ObjectStorage(address, "my bucket");
+    expect(await storage.write("a/b.gz", Readable.from([Buffer.from("con"), Buffer.from("tent")]))).toBe(
+      "gs://my bucket/a/b.gz",
+    );
+    expect(requests).toHaveLength(1);
+    const [{ url, body, authorization }] = requests as [(typeof requests)[0]];
+    expect(url.pathname).toBe("/upload/storage/v1/b/my%20bucket/o");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      uploadType: "media",
+      name: "a/b.gz",
+      ifGenerationMatch: "0",
+    });
+    expect(body).toBe("content");
+    expect(authorization).toBeUndefined();
+  });
+
+  it("sends all of it again after an error, and accepts that it was stored the first time", async () => {
+    const { address, requests } = await bucket(1);
+    await new ObjectStorage(address, "b").write("name", Readable.from([Buffer.from("content")]));
+    expect(requests.map(({ body }) => body)).toEqual(["content", "content"]);
+  });
+
+  it("does not replace a file", async () => {
+    const existing = await listen(createServer((_, response) => response.writeHead(412).end()));
+    const writing = new ObjectStorage(existing, "b").write("name", Readable.from([Buffer.from("x")]));
+    await expect(writing).rejects.toThrow("answered 412");
+  });
+
+  it("sends the token of the sign-in with every request", async () => {
+    const { address, requests } = await bucket();
+    const storage = new ObjectStorage(address, "b", async () => "secret-token");
+    await storage.write("name", Readable.from([Buffer.from("x")]));
+    expect(requests[0]!.authorization).toBe("Bearer secret-token");
+  });
+});
+
+describe("signing in to Google Cloud", () => {
+  async function tokenServer(expiresIn: number) {
+    let given = 0;
+    return listen(
+      createServer((request, response) => {
+        if (request.headers["metadata-flavor"] !== "Google") return void response.writeHead(403).end();
+        response.end(JSON.stringify({ access_token: `token-${++given}`, expires_in: expiresIn }));
+      }),
+    );
+  }
+
+  it("uses a token until shortly before it expires", async () => {
+    const lasting = googleSignIn(await tokenServer(3600));
+    expect([await lasting(), await lasting()]).toEqual(["token-1", "token-1"]);
+    const expiring = googleSignIn(await tokenServer(60));
+    expect([await expiring(), await expiring()]).toEqual(["token-1", "token-2"]);
+  });
+
+  it("happens only for Google's own address", async () => {
+    const seen: [string, string | null][] = [];
+    vi.stubGlobal("fetch", async (address: string, { headers }: RequestInit) => {
+      seen.push([new URL(address).host, new Headers(headers).get("authorization")]);
+      return Response.json({ access_token: "t", expires_in: 3600, items: [] });
+    });
+    try {
+      await new ObjectStorage("https://storage.googleapis.com", "b").list();
+      await new ObjectStorage("http://recordings:8080", "b").list();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(seen).toEqual([
+      ["metadata.google.internal", null],
+      ["storage.googleapis.com", "Bearer t"],
+      ["recordings:8080", null],
+    ]);
+  });
+});
+
+describe("storageFrom", () => {
+  it("prefers a bucket, and says what is missing", async () => {
+    const bucket = { RECORDINGS_BUCKET: "recordings", STORAGE_URL: url };
+    expect((await storageFrom(bucket).list())[0]!.uri).toBe("gs://recordings/small.ndjson.gz");
+    const local = storageFrom({ RECORDINGS_DIRECTORY: join(directory, "bucket") });
+    expect((await local.list())[0]!.uri).toMatch(/^file:/);
+    expect(() => storageFrom({ RECORDINGS_BUCKET: "b" })).toThrow("STORAGE_URL");
+    expect(() => storageFrom({})).toThrow("RECORDINGS_DIRECTORY");
   });
 });
 

@@ -2,9 +2,11 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseAllDocuments } from "yaml";
+import { chartSettings } from "../src/gke.js";
 import { createPasswords, prerequisites } from "../src/secrets.js";
 
-const chart = fileURLToPath(new URL("../../../deploy/helm/rewind", import.meta.url));
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const chart = `${root}deploy/helm/rewind`;
 
 interface Container {
   name: string;
@@ -33,9 +35,11 @@ interface Resource {
   spec: any;
 }
 
-function render(...settings: string[]): Resource[] {
-  const args = ["template", "rewind", chart, "-n", "rewind", ...settings.flatMap((s) => ["--set", s])];
-  const text = execFileSync("helm", args, { encoding: "utf8", maxBuffer: 1 << 26 });
+const render = (...settings: string[]) => renderWith(settings.flatMap((s) => ["--set", s]));
+
+function renderWith(settings: string[]): Resource[] {
+  const args = ["template", "rewind", chart, "-n", "rewind", ...settings];
+  const text = execFileSync("helm", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 });
   return parseAllDocuments(text).map((document) => document.toJS() as Resource).filter(Boolean);
 }
 
@@ -48,8 +52,26 @@ function podsOf(resources: Resource[]) {
   });
 }
 
+/** As "npm run gke:deploy" installs it. */
+const google = (host = "") =>
+  renderWith(
+    chartSettings(
+      {
+        project: "my-project",
+        zone: "europe-west1-b",
+        repository: "europe-west1-docker.pkg.dev/my-project/rewind/rewind",
+        bucket: "my-project-recordings",
+        address: "203.0.113.7",
+        addressName: "rewind",
+        host,
+      },
+      "1234567890123456789012345678901234567890",
+    ),
+  );
+
 const standard = render();
 const withDemo = render("demo.enabled=true");
+const onGoogle = google();
 const pods = podsOf(withDemo);
 const containers = pods.flatMap(({ name, pod }) =>
   [...(pod.initContainers ?? []), ...pod.containers].map(
@@ -93,8 +115,8 @@ describe("every pod", () => {
       "api/wait",
       "coordinator/wait",
       "shop-inventory/inventory",
-      "shop-orders-once/orders",
-      "shop-orders-once/wait",
+      "shop-orders-once-latest/orders",
+      "shop-orders-once-latest/wait",
       "shop-orders/orders",
       "shop-payments/payments",
     ]);
@@ -207,6 +229,116 @@ describe("the network", () => {
     expect(new Set(types(withDemo))).toEqual(new Set(["ClusterIP"]));
     expect(types(render("api.nodePort=30080")).filter((type) => type === "NodePort")).toHaveLength(1);
   });
+});
+
+describe("on Google Cloud", () => {
+  const cloudPods = podsOf(onGoogle);
+  const all = cloudPods.flatMap(({ name, pod }) =>
+    [...(pod.initContainers ?? []), ...pod.containers].map((c) => [`${name}/${c.name}`, c] as const),
+  );
+  const valueOf = (container: string, variable: string) =>
+    all.find(([name]) => name === container)![1].env!.find(({ name }) => name === variable)?.value;
+  const accountOf = (pod: string) =>
+    (cloudPods.find(({ name }) => name.startsWith(pod))!.pod as { serviceAccountName?: string })
+      .serviceAccountName;
+  const find = (resources: Resource[], kind: string) =>
+    resources.find((resource) => resource.kind === kind) as any;
+
+  it("keeps every pod as restricted as in kind", () => {
+    for (const { pod } of cloudPods) {
+      expect(pod.securityContext.runAsNonRoot).toBe(true);
+      expect(pod.automountServiceAccountToken).toBe(false);
+    }
+    for (const [, container] of all)
+      expect(container.securityContext).toMatchObject({
+        allowPrivilegeEscalation: false,
+        readOnlyRootFilesystem: true,
+      });
+  });
+
+  it("uses the published image, whatever its tag looks like", () => {
+    const own = all.filter(([, { image }]) => image.includes("/rewind/rewind"));
+    expect(own.length).toBeGreaterThan(5);
+    for (const [, container] of own)
+      expect(container).toMatchObject({
+        image: "europe-west1-docker.pkg.dev/my-project/rewind/rewind:1234567890123456789012345678901234567890",
+        imagePullPolicy: "IfNotPresent",
+      });
+  });
+
+  it("gives access to the bucket to the recordings server and the recorder only", () => {
+    expect(accountOf("recordings")).toBe("recordings");
+    expect(accountOf("shop-orders-once")).toBe("recorder");
+    const others = cloudPods.filter(({ name }) => !/^(recordings|shop-orders-once)/.test(name));
+    for (const { pod } of others) expect(pod).not.toHaveProperty("serviceAccountName");
+    expect(valueOf("recordings/recordings", "RECORDINGS_BUCKET")).toBe("my-project-recordings");
+    expect(valueOf("recordings/recordings", "STORAGE_URL")).toBe("https://storage.googleapis.com");
+    // Everything else reads through the recordings server.
+    expect(valueOf("api/api", "STORAGE_URL")).toContain("http://recordings.rewind.");
+    expect(valueOf("worker/replayer", "STORAGE_URL")).toContain("http://recordings.rewind.");
+    expect(onGoogle.filter(({ kind }) => kind === "PersistentVolumeClaim")).toEqual([]);
+  });
+
+  it("lets sandboxes reach no more than in kind", () => {
+    expect(find(onGoogle, "NetworkPolicy").spec).toEqual(find(standard, "NetworkPolicy").spec);
+  });
+
+  it("puts sandboxes, and nothing else, on the spot machines", () => {
+    for (const { name, pod } of cloudPods) {
+      const { nodeSelector, tolerations } = pod as { nodeSelector?: object; tolerations?: object[] };
+      if (name !== "worker") expect([nodeSelector, tolerations]).toEqual([undefined, undefined]);
+      else {
+        expect(nodeSelector).toEqual({ "rewind/sandbox": "true" });
+        expect(tolerations).toEqual([
+          { key: "rewind/sandbox", operator: "Equal", value: "true", effect: "NoSchedule" },
+        ]);
+      }
+    }
+    expect(all.find(([name]) => name === "worker/replayer")![1].resources.requests.cpu).toBe("900m");
+  });
+
+  it("limits what visitors can use, and answers under its own address only", () => {
+    expect(valueOf("api/api", "MAX_UNFINISHED_SESSIONS")).toBe("5");
+    expect(valueOf("api/api", "MAX_SESSIONS_PER_HOUR")).toBe("60");
+    expect(valueOf("api/api", "MAX_WATCHERS")).toBe("100");
+    expect(valueOf("api/api", "ALLOWED_HOSTS")).toBe("203.0.113.7");
+  });
+
+  it("has one public address, that of the web app", () => {
+    const services = onGoogle.filter(({ kind }) => kind === "Service");
+    for (const { spec } of services) expect(spec.type ?? "ClusterIP").toBe("ClusterIP");
+    const ingresses = onGoogle.filter(({ kind }) => kind === "Ingress") as any[];
+    expect(ingresses).toHaveLength(1);
+    expect(ingresses[0].spec).toEqual({
+      defaultBackend: { service: { name: "api", port: { name: "http" } } },
+    });
+    const annotations = ingresses[0].metadata.annotations;
+    expect(annotations["kubernetes.io/ingress.global-static-ip-name"]).toBe("rewind");
+    // Live progress would otherwise be cut off after 30 seconds.
+    expect(find(onGoogle, "BackendConfig").spec.timeoutSec).toBe(3600);
+  });
+
+  it("uses HTTPS only, once there is a domain", () => {
+    expect(find(onGoogle, "ManagedCertificate")).toBeUndefined();
+    const withDomain = google("rewind.example.com");
+    expect(find(withDomain, "ManagedCertificate").spec.domains).toEqual(["rewind.example.com"]);
+    expect(find(withDomain, "FrontendConfig").spec.redirectToHttps.enabled).toBe(true);
+    const annotations = find(withDomain, "Ingress").metadata.annotations;
+    expect(annotations["networking.gke.io/managed-certificates"]).toBe("api");
+  });
+
+  it("needs nothing of Google in kind", () => {
+    const kinds = new Set([...standard, ...withDemo].map(({ kind }) => kind));
+    for (const kind of ["Ingress", "BackendConfig", "ManagedCertificate", "ServiceAccount"])
+      expect(kinds).not.toContain(kind);
+  });
+});
+
+it("runs the shop's orders in a new Job for every image, because a Job cannot be changed", () => {
+  const jobOf = (tag: string) =>
+    render("demo.enabled=true", `image.tag=${tag}`).find(({ kind }) => kind === "Job")!.metadata.name;
+  expect(jobOf("i0123456789a")).toBe("shop-orders-once-i0123456789a");
+  expect(jobOf("i0123456789b")).not.toBe(jobOf("i0123456789a"));
 });
 
 it("leaves out Kafka and the demo shop by default", () => {

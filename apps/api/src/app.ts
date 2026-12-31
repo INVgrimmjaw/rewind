@@ -20,10 +20,24 @@ import {
   summariseSession,
 } from "./views.js";
 
+/**
+ * How much all visitors together may use, for when strangers can open the app.
+ * They count together because there are no accounts to tell visitors apart.
+ */
+export interface Limits {
+  /** Searches that wait or run. */
+  unfinished: number;
+  /** Searches started within the last hour. */
+  perHour: number;
+  /** Open connections that watch a search. */
+  watchers: number;
+}
+const UNLIMITED: Limits = { unfinished: Infinity, perHour: Infinity, watchers: Infinity };
+
 export interface AppOptions {
   store: Pick<
     Store,
-    "session" | "sessions" | "addSession" | "requestCancel" | "replays" | "attempts"
+    "session" | "sessions" | "sessionCounts" | "addSession" | "requestCancel" | "replays" | "attempts"
   >;
   catalog: Pick<Catalog, "list" | "find" | "deliveries" | "uri">;
   state: Pick<SharedState, "watchProgress">;
@@ -32,6 +46,7 @@ export interface AppOptions {
   invariants: InvariantInfo[];
   /** Host names under which the app may be opened. */
   allowedHosts: readonly string[];
+  limits?: Limits;
   /** The built web app. */
   webDirectory?: string;
   /** How often live progress is refreshed even if nothing is heard. */
@@ -60,7 +75,9 @@ const messageQuery = z.object({
 const sessionQuery = z.object({ recordingId: z.string().optional() });
 
 export function createApp(options: AppOptions): Express {
-  const { store, catalog, invariants } = options;
+  const { store, catalog, invariants, limits = UNLIMITED } = options;
+  let watchers = 0;
+  let starting: Promise<unknown> = Promise.resolve();
   const newSession = z.strictObject({
     recordingId: z.string().min(1),
     invariant: z.enum(invariants.map(({ name }) => name) as [string, ...string[]]),
@@ -77,6 +94,15 @@ export function createApp(options: AppOptions): Express {
     const session = await store.session(id);
     if (!session) throw new HttpError(404, "There is no such session");
     return session;
+  }
+
+  async function assertMayStart(): Promise<void> {
+    if (limits.unfinished === Infinity && limits.perHour === Infinity) return;
+    const { unfinished, lastHour } = await store.sessionCounts();
+    if (unfinished >= limits.unfinished)
+      throw new HttpError(429, "Too many searches are waiting. Try again when one has ended");
+    if (lastHour >= limits.perHour)
+      throw new HttpError(429, "There were too many searches in the last hour. Try again later");
   }
 
   const api = express.Router();
@@ -113,10 +139,16 @@ export function createApp(options: AppOptions): Express {
     const sessionId = `ses_${randomUUID()}`;
     const recordingUri = catalog.uri(recording.id);
     const session = { sessionId, recordingUri, invariant, slice, cache };
-    await options.send({ type: "start", ...session });
-    // The coordinator does this too. Doing it here means that the session can be
-    // opened as soon as the browser has its ID.
-    await store.addSession(session);
+    // One after another, so that two at once cannot both take the last place.
+    const start = starting.then(async () => {
+      await assertMayStart();
+      await options.send({ type: "start", ...session });
+      // The coordinator does this too. Doing it here means that the session can be
+      // opened as soon as the browser has its ID.
+      await store.addSession(session);
+    });
+    starting = start.catch(() => {});
+    await start;
     response.status(201).json({ id: sessionId });
   });
 
@@ -130,7 +162,14 @@ export function createApp(options: AppOptions): Express {
   api.get("/sessions/:id/events", async (request, response) => {
     const { sessionId } = await findSession(request.params.id);
     const { state, refreshMs } = options;
-    await streamSession({ sessionId, store, state, request, response, refreshMs });
+    if (watchers >= limits.watchers)
+      throw new HttpError(503, "Too many people are watching. Try again later");
+    watchers++;
+    try {
+      await streamSession({ sessionId, store, state, request, response, refreshMs });
+    } finally {
+      watchers--;
+    }
   });
 
   api.post("/sessions/:id/cancel", async (request, response) => {

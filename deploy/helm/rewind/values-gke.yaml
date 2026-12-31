@@ -1,0 +1,33 @@
+# What differs on Google Cloud. "npm run gke:deploy" adds the image, the bucket and
+# the address, which come from deploy/terraform.
+image:
+  pullPolicy: IfNotPresent
+
+api:
+  # Anyone can open the demo. These limits keep one visitor from using all of it.
+  limits:
+    unfinishedSessions: 5
+    sessionsPerHour: 60
+    watchers: 100
+
+ingress:
+  enabled: true
+
+workers:
+  max: 4
+  # About 3 workers on a machine with 4 CPUs.
+  cpuRequest: 900m
+  # The spot machines, which run nothing else.
+  nodeSelector:
+    rewind/sandbox: "true"
+  tolerations:
+    - { key: rewind/sandbox, operator: Equal, value: "true", effect: NoSchedule }
+
+storage:
+  # The smallest disks that Google Cloud offers.
+  postgres: 10Gi
+  rabbitmq: 10Gi
+
+# The shop makes one recording when it is installed, so the demo shows all of Rewind.
+demo:
+  enabled: true

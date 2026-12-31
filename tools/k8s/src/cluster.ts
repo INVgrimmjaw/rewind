@@ -1,14 +1,18 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { totalmem } from "node:os";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const root = fileURLToPath(new URL("../../../", import.meta.url));
 export const CLUSTER = "rewind";
-/** The only context that anything here may use. */
+/** The only context that anything here may use, except the two commands for Google Cloud. */
 export const CONTEXT = `kind-${CLUSTER}`;
 /** Not the user's own configuration, so no other cluster can be reached by mistake. */
 export const KUBECONFIG = `${root}.rewind/k8s/kubeconfig`;
+/** What every call below uses. Only `useGoogleCluster` changes it. */
+let target = { context: CONTEXT, kubeconfig: KUBECONFIG };
 export const APP_NAMESPACE = "rewind";
 export const SANDBOX_NAMESPACE = "rewind-sandbox";
 export const WEB_PORT = 8081;
@@ -30,9 +34,30 @@ export function clusterArgs(tool: "kubectl" | "helm", args: readonly string[]): 
   // What follows "--" is run inside a container.
   const end = args.indexOf("--");
   const wrong = (end < 0 ? args : args.slice(0, end)).find((arg) => own.test(arg));
-  if (wrong) throw new Error(`Only ${CONTEXT} may be used, so ${wrong} is not allowed`);
+  if (wrong) throw new Error(`Only ${target.context} may be used, so ${wrong} is not allowed`);
   const context = tool === "kubectl" ? "--context" : "--kube-context";
-  return [context, CONTEXT, "--kubeconfig", KUBECONFIG, ...args];
+  return [context, target.context, "--kubeconfig", target.kubeconfig, ...args];
+}
+
+/** The name that gcloud gives to the context of a cluster. */
+export const googleContext = (project: string, zone: string) => `gke_${project}_${zone}_${CLUSTER}`;
+
+/**
+ * Makes everything here use the cluster on Google Cloud from now on. It has a
+ * configuration file of its own too, which holds no password: gcloud signs in.
+ */
+export async function useGoogleCluster(project: string, zone: string): Promise<void> {
+  const kubeconfig = `${root}.rewind/gke/kubeconfig`;
+  await mkdir(dirname(kubeconfig), { recursive: true });
+  await run(
+    "gcloud",
+    [
+      ...["container", "clusters", "get-credentials", CLUSTER],
+      ...["--project", project, "--location", zone, "--dns-endpoint"],
+    ],
+    { env: { KUBECONFIG: kubeconfig } },
+  );
+  target = { context: googleContext(project, zone), kubeconfig };
 }
 
 export interface RunOptions {
@@ -40,6 +65,8 @@ export interface RunOptions {
   input?: string;
   /** Return the output of a command that failed, instead of throwing. */
   allowFailure?: boolean;
+  /** Added to this process's own environment. */
+  env?: Record<string, string>;
 }
 
 export async function kubectl(args: readonly string[], options?: RunOptions): Promise<string> {
@@ -59,10 +86,14 @@ export function startKubectl(args: readonly string[]) {
 export function run(
   program: string,
   args: readonly string[],
-  { input, allowFailure }: RunOptions = {},
+  { input, allowFailure, env }: RunOptions = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { cwd: root, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(program, args, {
+      cwd: root,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, ...env },
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));

@@ -104,9 +104,10 @@ async function fromZero(): Promise<void> {
 
 /** The chart's Job sends orders through the shop, then records them. */
 async function recordDemo(): Promise<void> {
-  const job = ["-n", APP_NAMESPACE, "job/shop-orders-once"];
-  await kubectl(["wait", ...job, "--for=condition=complete", "--timeout=300s"]);
-  const output = await kubectl(["logs", ...job, "-c", "orders"]);
+  // Its name also has the version of the image.
+  const job = ["-n", APP_NAMESPACE, "-l", "app.kubernetes.io/name=shop-orders-once"];
+  await kubectl(["wait", "job", ...job, "--for=condition=complete", "--timeout=300s"]);
+  const output = await kubectl(["logs", ...job, "-c", "orders", "--tail=-1"]);
   const [line = "", messages, id = ""] = /^Recorded (\d+) messages as (\S+)\. .*$/m.exec(output) ?? [];
   check("orders went through the shop and were recorded", line !== "", line);
   const listed = await app.listed();

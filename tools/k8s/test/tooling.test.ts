@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { assertEnoughMemory, clusterArgs, KUBECONFIG } from "../src/cluster.js";
+import { chartSettings, googleCloudFrom, publicUrl } from "../src/gke.js";
 import { createPasswords, hashForRabbitmq, prerequisites } from "../src/secrets.js";
 
 describe("the only cluster that is used", () => {
@@ -31,6 +32,43 @@ describe("the only cluster that is used", () => {
       const text = await readFile(source + file, "utf8");
       expect(text, file).not.toMatch(/child_process|run\(\s*"(kubectl|helm)"/);
     }
+  });
+});
+
+describe("Google Cloud", () => {
+  const variables = {
+    GCP_PROJECT: "p",
+    GCP_ZONE: "z",
+    GCP_IMAGE_REPOSITORY: "r/i",
+    GCP_RECORDINGS_BUCKET: "b",
+    GCP_ADDRESS: "203.0.113.7",
+    GCP_ADDRESS_NAME: "rewind",
+  };
+
+  it("is used by the two commands for it only", async () => {
+    const source = fileURLToPath(new URL("../src/", import.meta.url));
+    const users = [];
+    for (const file of await readdir(source))
+      if ((await readFile(source + file, "utf8")).includes("useGoogleCluster(")) users.push(file);
+    expect(users.sort()).toEqual(["cluster.ts", "gke-deploy.ts", "gke-remove.ts"]);
+  });
+
+  it("says which settings are missing, but not that the domain is", () => {
+    expect(() => googleCloudFrom({ ...variables, GCP_ZONE: "", GCP_ADDRESS: undefined })).toThrow(
+      "Set GCP_ZONE, GCP_ADDRESS.",
+    );
+    expect(googleCloudFrom(variables)).toMatchObject({ project: "p", host: "" });
+  });
+
+  it("opens the app by its domain if there is one", () => {
+    const allowed = (host: string) =>
+      chartSettings(googleCloudFrom({ ...variables, GCP_HOST: host }), "t").find((s) =>
+        s.startsWith("api.allowedHosts"),
+      );
+    expect(publicUrl(googleCloudFrom(variables))).toBe("http://203.0.113.7");
+    expect(allowed("")).toBe("api.allowedHosts=203.0.113.7");
+    expect(publicUrl(googleCloudFrom({ ...variables, GCP_HOST: "a.example" }))).toBe("https://a.example");
+    expect(allowed("a.example")).toBe("api.allowedHosts=a.example");
   });
 });
 

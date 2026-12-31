@@ -299,6 +299,17 @@ export class Store {
     return rows.map(toSession);
   }
 
+  /** How many sessions have not ended, and how many were made within the last hour. */
+  async sessionCounts(): Promise<{ unfinished: number; lastHour: number }> {
+    const { rows } = await this.#pool.query<{ unfinished: number; lastHour: number }>(
+      `SELECT count(*) FILTER (WHERE status <> ALL ($1))::int AS unfinished,
+              count(*) FILTER (WHERE created_at > now() - interval '1 hour')::int AS "lastHour"
+       FROM sessions`,
+      [FINAL],
+    );
+    return rows[0]!;
+  }
+
   async endSession(
     sessionId: string,
     status: Status,

@@ -9,6 +9,7 @@ import { createGunzip, createGzip } from "node:zlib";
 import { parseCapturedDelivery, type CapturedDelivery } from "@rewind/contracts";
 import { ObjectStorage } from "./object-storage.js";
 
+export { GOOGLE_STORAGE, googleSignIn } from "./google.js";
 export { ObjectStorage } from "./object-storage.js";
 export { serveRecordings } from "./server.js";
 
@@ -45,6 +46,18 @@ export function anyReader(storageUrl: string | undefined): RecordingReader {
       return new ObjectStorage(storageUrl, "").read(uri);
     },
   };
+}
+
+/**
+ * Where a process finds or puts recordings: the bucket RECORDINGS_BUCKET at
+ * STORAGE_URL if it is set, or else the directory RECORDINGS_DIRECTORY.
+ */
+export function storageFrom(env: NodeJS.ProcessEnv): RecordingSource & RecordingStorage {
+  const { RECORDINGS_BUCKET: bucket, STORAGE_URL: url, RECORDINGS_DIRECTORY: directory } = env;
+  if (bucket && !url) throw new Error("Set the STORAGE_URL environment variable");
+  if (bucket) return new ObjectStorage(url!, bucket);
+  if (!directory) throw new Error("Set the RECORDINGS_DIRECTORY environment variable");
+  return new LocalStorage(directory);
 }
 
 export class LocalStorage implements RecordingStorage, RecordingSource {

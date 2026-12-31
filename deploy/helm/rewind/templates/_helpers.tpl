@@ -34,12 +34,13 @@ securityContext:
 
 {{- /*
 What every container has: include "rewind.container" (list . "api")
-A last argument sets another user and group than the rest of the pod.
+A third argument sets another user and group than the rest of the pod, or is 0.
+A fourth is the CPU to reserve.
 */ -}}
 {{- define "rewind.container" -}}
 {{- $limits := index (index . 0).Values.resources (index . 1) -}}
 securityContext:
-  {{- if gt (len .) 2 }}
+  {{- if and (gt (len .) 2) (index . 2) }}
   runAsUser: {{ index . 2 }}
   runAsGroup: {{ index . 2 }}
   {{- end }}
@@ -49,7 +50,7 @@ securityContext:
     drop: [ALL]
 resources:
   requests:
-    cpu: 20m
+    cpu: {{ if gt (len .) 3 }}{{ index . 3 }}{{ else }}20m{{ end }}
     memory: {{ $limits.memory }}
   limits:
     cpu: {{ $limits.cpu | quote }}
@@ -75,6 +76,16 @@ resources:
   value: redis://:$(REDIS_PASSWORD)@redis.{{ .Release.Namespace }}.svc.cluster.local:6379
 - name: STORAGE_URL
   value: http://recordings.{{ .Release.Namespace }}.svc.cluster.local:8080
+{{- end }}
+
+{{- /* Where recordings are kept: a bucket, or the volume mounted at /recordings. */ -}}
+{{- define "rewind.storageEnv" -}}
+{{- if .Values.storage.bucket -}}
+- { name: RECORDINGS_BUCKET, value: {{ .Values.storage.bucket | quote }} }
+- { name: STORAGE_URL, value: {{ .Values.storage.endpoint | quote }} }
+{{- else -}}
+- { name: RECORDINGS_DIRECTORY, value: /recordings/files }
+{{- end }}
 {{- end }}
 
 {{- define "rewind.databaseEnv" -}}

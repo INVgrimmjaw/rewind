@@ -177,7 +177,9 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: shop-orders-once
+  # A Job cannot be changed, so a new image gets a new one. It does nothing if the
+  # shop has had its orders.
+  name: shop-orders-once-{{ .Values.image.tag | trunc 12 }}
   labels: {{- include "rewind.labels" (list . "shop-orders-once") | nindent 4 }}
 spec:
   # Not again by itself: the shop is no longer empty then.
@@ -188,6 +190,9 @@ spec:
     spec:
       restartPolicy: Never # And no probes, because it ends by itself.
       {{- include "rewind.pod" (list 1000 1000) | nindent 6 }}
+      {{- if .Values.storage.bucket }}
+      serviceAccountName: recorder
+      {{- end }}
       initContainers:
         - name: wait
           {{- include "rewind.image" . | nindent 10 }}
@@ -206,12 +211,24 @@ spec:
             - { name: SEED, value: {{ .Values.demo.seed | quote }} }
             - { name: ORDERS, value: {{ .Values.demo.orders | quote }} }
             - { name: DUPLICATE_PAYMENT_ORDER_ID, value: {{ .Values.demo.duplicatePaymentOrderId | quote }} }
-            - { name: RECORDINGS_DIRECTORY, value: /recordings/files }
+            {{- include "rewind.storageEnv" . | nindent 12 }}
+          {{- if not .Values.storage.bucket }}
           volumeMounts:
             - { name: recordings, mountPath: /recordings }
+          {{- end }}
           {{- include "rewind.container" (list . "coordinator") | nindent 10 }}
+      {{- if not .Values.storage.bucket }}
       volumes:
         - name: recordings
           persistentVolumeClaim:
             claimName: recordings
+      {{- else }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: recorder
+  labels: {{- include "rewind.labels" (list . "shop-orders-once") | nindent 4 }}
+automountServiceAccountToken: false
+      {{- end }}
 {{- end }}
