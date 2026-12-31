@@ -10,7 +10,7 @@ Work of 2026-12-31. All checks ran in GitHub Actions, on runners with 4 CPUs and
 |---|---|
 | Terraform for all resources | Format, validation, and 7 tests with a stand-in for Google that creates nothing |
 | Publishing the image | Published to a local registry on every push, then started from there |
-| The workflow that deploys and removes | **Not run.** Its commands for the chart are those of the rehearsal below |
+| The workflow that deploys and removes | **Never run against Google.** Without a project it stops at once, as it should. It installs the chart with the same code as the rehearsal below |
 | Recordings in Cloud Storage | 4 integration tests against `fake-gcs-server`, unit tests for signing in and for repeated requests, and the rehearsal |
 | Limits for a public demo | Unit tests, and 8 searches at once in the rehearsal |
 | Tests with real Kafka, RabbitMQ, Redis and PostgreSQL | 25 integration tests through Testcontainers, on every push |
