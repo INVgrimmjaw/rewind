@@ -26,6 +26,8 @@ const { log } = console;
 /** What the browser showed, and from when. */
 const frames: { file: string; at: number }[] = [];
 const writing: Promise<void>[] = [];
+/** When the title was first shown. The video starts there. */
+let begin = 0;
 /** The part that is shown faster. */
 const fast = { from: Infinity, to: Infinity };
 
@@ -71,9 +73,9 @@ async function tell(page: Page): Promise<void> {
   await page.locator(".messages li").first().waitFor();
   await caption(page, "These are 5,088 messages. Somewhere among them, the stock of a product fell below zero.", 5);
   const reading = caption(page, "Which messages caused that?", 4);
-  await scroll(page, 900, 2.5);
+  await scroll(page, 900, 3);
   await reading;
-  await scroll(page, -900, 0.6);
+  await scroll(page, 0, 0.6);
 
   await page.getByText("Options").click();
   await page.getByLabel(/Search all messages/).check();
@@ -81,16 +83,17 @@ async function tell(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Find the cause" }).click();
   await page.getByRole("button", { name: "Cancel search" }).waitFor();
   await page.mouse.move(SIZE.width - 1, SIZE.height - 1);
+  await scroll(page, 190, 0.5); // To see both the number and the messages.
   const searching = await show(page, `Messages that are not needed for the bug fade away. Shown ${SPEED} times faster.`);
   fast.from = Date.now();
   await page.getByRole("link", { name: /^Download/ }).waitFor({ timeout: 15 * MINUTE });
   fast.to = Date.now();
   await searching.dispose();
+  await scroll(page, 0, 0.5);
 
   await caption(page, "4 of them are enough to break it.", 4);
   const steps = page.locator(".cause li");
-  await steps.first().evaluate((step) => step.scrollIntoView({ block: "start", behavior: "smooth" }));
-  await page.waitForTimeout(700);
+  await scroll(page, 290, 0.7);
   const story = [
     "One item comes into stock.",
     "An order reserves it.",
@@ -99,8 +102,7 @@ async function tell(page: Page): Promise<void> {
   ];
   for (const [index, text] of story.entries()) await point(page, steps.nth(index), text, index === 3 ? 5 : 3);
   await caption(page, "Without any one of the four, the bug does not happen.", 4);
-  await page.evaluate("scrollTo({ top: 0, behavior: 'smooth' })");
-  await page.waitForTimeout(700);
+  await scroll(page, 0, 0.7);
   await point(page, page.getByRole("link", { name: /^Download/ }), "They can be downloaded, and replayed as a test.", 4);
   await card(page, "Rewind", "Runs with Docker Compose or on Kubernetes. The README explains how.", 4);
 }
@@ -145,25 +147,33 @@ async function card(page: Page, title: string, text: string, seconds: number): P
       <p style="margin: 0; max-width: 900px; font-size: 34px; line-height: 1.35">${text}</p>
     </div>`,
   );
+  begin ||= Date.now() + 200;
   await page.waitForTimeout(seconds * 1000);
   await overlay.dispose();
 }
 
-async function scroll(page: Page, distance: number, seconds: number): Promise<void> {
-  const steps = Math.round(seconds * 30);
-  for (let step = 0; step < steps; step++) {
-    await page.mouse.wheel(0, distance / steps);
-    await page.waitForTimeout(1000 / 30);
-  }
+/** Not with the mouse wheel, because the drawn pointer makes every step wait. */
+async function scroll(page: Page, top: number, seconds: number): Promise<void> {
+  // Text, because this project has no types for the browser's functions.
+  await page.evaluate(`new Promise((resolve) => {
+    const from = scrollY;
+    const started = performance.now();
+    const step = () => {
+      const part = Math.min(1, (performance.now() - started) / ${seconds * 1000});
+      scrollTo(0, from + (${top} - from) * part * part * (3 - 2 * part));
+      if (part < 1) requestAnimationFrame(step);
+      else resolve();
+    };
+    step();
+  })`);
 }
 
 async function makeVideo(): Promise<void> {
   frames.sort((a, b) => a.at - b.at);
-  const first = frames[0]!.at;
   /** Where a moment is in the video, in seconds. */
   const position = (at: number) => {
     const quick = Math.max(0, Math.min(at, fast.to) - fast.from);
-    return (at - first - quick + quick / SPEED) / 1000;
+    return (at - begin - quick + quick / SPEED) / 1000;
   };
   const length = position(frames.at(-1)!.at);
   await ffmpeg(
