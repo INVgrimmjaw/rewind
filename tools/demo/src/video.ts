@@ -1,7 +1,9 @@
-import { execFile } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import { Engine } from "@rewind/coordinator";
 import { buildImage } from "@rewind/replayer";
 import { chromium, type Locator, type Page } from "playwright-core";
@@ -13,12 +15,12 @@ import { findFreePorts } from "./stack.js";
 // shown faster says so.
 
 const SPEED = 5;
+const FPS = 30;
 const MINUTE = 60_000;
 const SIZE = { width: 1280, height: 720 };
 
 const { values } = parseArgs({ options: { browser: { type: "string", default: "msedge" } } });
 const work = fileURLToPath(new URL("../../../.rewind/video", import.meta.url));
-const run = promisify(execFile);
 const { log } = console;
 
 /** What the browser showed, and from when. */
@@ -156,34 +158,52 @@ async function scroll(page: Page, distance: number, seconds: number): Promise<vo
 }
 
 async function makeVideo(): Promise<void> {
-  const seconds = (from: number, to: number) => {
-    const quick = Math.max(0, Math.min(to, fast.to) - Math.max(from, fast.from));
-    return (to - from - quick + quick / SPEED) / 1000;
-  };
+  frames.sort((a, b) => a.at - b.at);
   const first = frames[0]!.at;
-  const last = frames.at(-1)!;
-  // ffmpeg needs the last picture twice to show it for a time.
-  const list = frames.flatMap(({ file, at }, index) => [
-    `file ${file}`,
-    `duration ${seconds(at, frames[index + 1]?.at ?? at + 1000).toFixed(4)}`,
-  ]);
-  await writeFile(`${work}/frames.txt`, [...list, `file ${last.file}`, ""].join("\n"));
-  const ffmpeg = (...args: string[]) =>
-    run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args], { cwd: work });
+  /** Where a moment is in the video, in seconds. */
+  const position = (at: number) => {
+    const quick = Math.max(0, Math.min(at, fast.to) - fast.from);
+    return (at - first - quick + quick / SPEED) / 1000;
+  };
+  const length = position(frames.at(-1)!.at);
   await ffmpeg(
-    ...["-f", "concat", "-i", "frames.txt", "-vf", "fps=30,format=yuv420p"],
+    pictures(position, length),
+    ...["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(FPS), "-i", "-", "-vf", "format=yuv420p"],
     ...["-c:v", "libx264", "-crf", "21", "-preset", "slow", "-movflags", "+faststart", "demo.mp4"],
   );
-  const searching = seconds(first, fast.from);
-  const searched = seconds(fast.from, fast.to);
   // For the README: the search in about 8 seconds, then the result.
-  const quicker = Math.max(1, searched / 8);
+  const [from, to] = [position(fast.from), position(fast.to)];
+  const quicker = Math.max(1, (to - from) / 8);
   await ffmpeg(
-    ...["-ss", String(searching), "-t", String(searched + 2 * quicker), "-i", "demo.mp4"],
-    "-vf",
+    [],
+    ...["-ss", String(from), "-t", String(to - from + 2 * quicker), "-i", "demo.mp4", "-vf"],
     `setpts=PTS/${quicker},fps=8,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none`,
     "demo.gif",
   );
   log(`${frames.length} pictures. The search took ${((fast.to - fast.from) / 1000).toFixed(1)} s`);
-  log(`The video takes ${seconds(first, last.at).toFixed(0)} s, with the search from ${searching.toFixed(1)} s to ${(searching + searched).toFixed(1)} s`);
+  log(`The video takes ${length.toFixed(0)} s, with the search from ${from.toFixed(1)} s to ${to.toFixed(1)} s`);
+}
+
+/** The browser sends a picture when something changed. A video needs a steady number. */
+async function* pictures(position: (at: number) => number, length: number): AsyncGenerator<Buffer> {
+  let index = -1;
+  let picture = Buffer.alloc(0);
+  for (let tick = 0; tick < length * FPS; tick++) {
+    const before = index;
+    while (index + 1 < frames.length && position(frames[index + 1]!.at) <= tick / FPS) index++;
+    if (index !== before) picture = await readFile(`${work}/${frames[index]!.file}`);
+    yield picture;
+  }
+}
+
+async function ffmpeg(input: AsyncIterable<Buffer> | Iterable<Buffer>, ...args: string[]): Promise<void> {
+  const child = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", ...args], {
+    cwd: work,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  const ended = once(child, "close");
+  // If ffmpeg stops early, its exit code says more than the broken pipe.
+  await pipeline(input, child.stdin).catch(() => {});
+  const [code] = await ended;
+  if (code !== 0) throw new Error(`ffmpeg failed with code ${code}`);
 }
